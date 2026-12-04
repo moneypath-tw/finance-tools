@@ -54,6 +54,40 @@ const Snapshots = (() => {
     return out;
   };
 
+  // 一組「對不上的金額」（正＝多出、負＝少了）配成帳戶互轉：先一對一同額，再一邊對另外幾邊加總（最多 10 個帳戶內窮舉）。
+  //   回傳 [{ fromAccountId, toAccountId, cents }]；配不上的留給呼叫端報漏記
+  const pairResiduals = (list) => {
+    const out = [];
+    let neg = list.filter(x => x.cents < 0).map(x => ({ id: x.id, c: -x.cents }));
+    let pos = list.filter(x => x.cents > 0).map(x => ({ id: x.id, c: x.cents }));
+    const take = (from, to, cents) => out.push({ fromAccountId: from, toAccountId: to, cents });
+    for (const n of [...neg]) {
+      const p = pos.find(x => x.c === n.c);
+      if (!p) continue;
+      take(n.id, p.id, n.c); neg = neg.filter(x => x !== n); pos = pos.filter(x => x !== p);
+    }
+    // 在 many 裡找加總剛好等於 target 的子集（至少 2 個）
+    const subset = (many, target) => {
+      if (many.length < 2 || many.length > 10) return null;
+      for (let mask = 1; mask < (1 << many.length); mask++) {
+        const pick = many.filter((_, i) => mask & (1 << i));
+        if (pick.length >= 2 && pick.reduce((s, x) => s + x.c, 0) === target) return pick;
+      }
+      return null;
+    };
+    for (const n of [...neg]) {
+      const pick = subset(pos, n.c);
+      if (!pick) continue;
+      pick.forEach(p => take(n.id, p.id, p.c)); neg = neg.filter(x => x !== n); pos = pos.filter(x => !pick.includes(x));
+    }
+    for (const p of [...pos]) {
+      const pick = subset(neg, p.c);
+      if (!pick) continue;
+      pick.forEach(n => take(n.id, p.id, n.c)); pos = pos.filter(x => x !== p); neg = neg.filter(x => !pick.includes(x));
+    }
+    return out;
+  };
+
   // 相鄰兩次核對之間的期間，最新的在前。計入兩次都有填餘額的帳戶，以及第一次出現的新帳戶（期初用 openings，沒填＝isNew、期初 0）。
   // 給 entries 時自動對帳：total.unrecordedCents＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
   //   只算兩次都有填的帳戶；手記的固定收支已由 Planning.fixedEntryMatch 配對排除，不重複扣。負數＝有花費沒記到
@@ -95,8 +129,10 @@ const Snapshots = (() => {
         // expense would inflate it, so livingCents excludes them (same account set as livingCents)
         const all = new Set(counted.map(x => x.id));
         let floatingInCents = 0, floatingOutCents = 0, manualInCents = 0, transferOutCents = 0, noRate = 0;
+        const recorded = [];
         for (const e of entries) {
           if (e.status === 'projected' || e.recurringFlowId || matched.has(e.id) || !(e.date > a.date && e.date <= b.date)) continue;
+          if (e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
           if (e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
           for (const [id, cents] of Money.entryDeltas(e)) {
             if (resid.has(id)) resid.set(id, resid.get(id) - cents);
@@ -116,20 +152,55 @@ const Snapshots = (() => {
         total.transferOutCents = transferOutCents;
         total.livingCents += floatingInCents - floatingOutCents + manualInCents - transferOutCents;
         // 為什麼對不上：只列程式查得到的原因，每項附帳戶與金額，畫面逐項顯示
+        // 推算轉帳：對不上的部分剛好互相抵銷（一邊少 X、另一邊多 X；或一邊少 X＝另外幾邊各多一些加總 X），就是沒記的帳戶互轉，不是漏記收支。
+        //   配到的不再報漏記，也不算生活花費（另一端不在計入範圍時要把它從生活費扣掉）。寫進帳本由 syncInferred 做
+        const inferred = pairResiduals(accounts.filter(x => x.unrecordedCents).map(x => ({ id: x.id, cents: x.unrecordedCents })));
+        const pairedIds = new Set();
+        for (const t of inferred) {
+          pairedIds.add(t.fromAccountId); pairedIds.add(t.toAccountId);
+          if (all.has(t.toAccountId) && !all.has(t.fromAccountId)) total.livingCents += t.cents;
+          if (all.has(t.fromAccountId) && !all.has(t.toAccountId)) total.livingCents -= t.cents;
+        }
+        total.inferredTransfers = inferred;
+        for (const t of inferred) issues.push({ code: 'inferredTransfer', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.cents });
+        issues.push(...recorded);
         for (const x of accounts) {
-          if (x.unrecordedCents) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
+          if (x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
           if (x.isNew) issues.push({ code: 'newAccount', accountId: x.id, cents: x.endCents });
         }
         const seenNow = new Set(accounts.map(x => x.id));
         for (const id of Object.keys(a.balances || {})) if (Number.isInteger(a.balances[id]) && !seenNow.has(id)) issues.push({ code: 'skippedAccount', accountId: id, cents: a.balances[id] });
         if (noRate) issues.push({ code: 'noRate', count: noRate });
-        if (scopeIds) for (const x of accounts) if (!scopeIds.has(x.id) && x.unrecordedCents) issues.push({ code: 'outOfScope', accountId: x.id, cents: x.unrecordedCents });
+        if (scopeIds) for (const x of accounts) if (!scopeIds.has(x.id) && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: 'outOfScope', accountId: x.id, cents: x.unrecordedCents });
       }
       total.issues = issues;
       total.outflowPer30Cents = days > 0 ? Math.round(total.outflowCents * 30 / days) : null;
-      result.push({ from: a.date, to: b.date, days, note: b.note || '', accounts, total });
+      result.push({ from: a.date, to: b.date, toId: b.id, days, note: b.note || '', accounts, total });
     }
     return result.reverse();
+  };
+
+  // 把推算出的轉帳寫成帳本裡的轉帳帳目（預設就記，過往核對一併補齊；純函式）。回傳 { entries, changed }。
+  //   帳目 id 由「哪次核對＋轉出＋轉入」決定，重算不會重複；核對或其他帳目改了、不再需要的推算帳目自動移除；
+  //   使用者刪掉的（id 在 dismissed）不再自動補。推算一律用「不含推算帳目」的帳本，避免自己解釋自己。
+  const syncInferred = ({ snapshots, flows, entries, scopeIds = null, dismissed = [] }) => {
+    const base = (entries || []).filter(e => !e.inferredFromSnapshot);
+    const old = new Map((entries || []).filter(e => e.inferredFromSnapshot).map(e => [e.id, e]));
+    const next = [];
+    for (const p of periods(snapshots, flows, base, scopeIds)) {
+      for (const t of p.total.inferredTransfers || []) {
+        const id = `inferred-${p.toId}-${t.fromAccountId}-${t.toAccountId}`;
+        if (dismissed.includes(id)) continue;
+        const same = old.get(id);
+        next.push(same && same.amountCents === t.cents ? same : {
+          id, inferredFromSnapshot: p.toId, date: p.to, type: 'transfer', account: t.fromAccountId, fromAccount: t.fromAccountId, toAccount: t.toAccountId,
+          amountCents: t.cents, currency: 'TWD', rateToTWD: 1, category: null, status: 'realized',
+          note: `推算轉帳：${p.from} 到 ${p.to} 兩邊餘額一減一增（依核對自動記入，不對請改餘額或刪除）`
+        });
+      }
+    }
+    const changed = next.length !== old.size || next.some(e => old.get(e.id) !== e);
+    return { entries: changed ? [...base, ...next] : entries, changed };
   };
 
   // 儲存前的檢查：日期、餘額為整數分、同一天不重複
@@ -235,6 +306,9 @@ const Snapshots = (() => {
     switch (i.code) {
       case 'missingSpend': return { text: `${n} 少了 ${abs} 沒有對應帳目`, fix: '可能有花費沒記、轉到別的帳戶沒記、或餘額填錯；到帳本補記，或補一筆轉帳' };
       case 'missingIncome': return { text: `${n} 多了 ${abs} 沒有對應帳目`, fix: '可能有收入／退款／利息沒記、別的帳戶轉入沒記；投資帳戶多半是市價漲跌，可不處理' };
+      case 'inferredTransfer': return i.recorded
+        ? { text: `${nameOf(i.fromAccountId)} 轉了 ${abs} 到 ${nameOf(i.toAccountId)}（沒記帳，兩邊餘額剛好一減一增，已推算並自動記入帳本）`, fix: '不是轉帳就改核對餘額，或到帳本刪掉這筆「推算轉帳」；不算花費也不算收入' }
+        : { text: `${nameOf(i.fromAccountId)} 可能轉了 ${abs} 到 ${nameOf(i.toAccountId)}（兩邊餘額剛好一減一增）`, fix: '尚未記入帳本；再儲存一次核對或重新整理就會自動補記' };
       case 'newAccount': return { text: `${n} 是第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '若這筆錢本來就有、不是轉入，生活費會被少算；到「核對」重填這次，並在該帳戶填期初餘額' };
       case 'skippedAccount': return { text: `${n} 上次有填、這次沒填（上次 ${fmt(i.cents)}）`, fix: '這次沒填餘額，該帳戶的進出沒算進去；補填餘額' };
       case 'noRate': return { text: `有 ${i.count} 筆外幣帳目缺匯率，推算時被略過`, fix: '到帳本補上「當下匯率」' };
@@ -243,5 +317,5 @@ const Snapshots = (() => {
     }
   };
 
-  return { occurrences, planned, periods, validate, livingActual, rollingAverage, assetSeries, explainIssue };
+  return { occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, assetSeries, explainIssue };
 })();

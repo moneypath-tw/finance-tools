@@ -489,6 +489,15 @@ const App = (() => {
   };
   // 帳戶核對各期推算的唯一入口：生活花費只算「計入生活花費的帳戶」（投資、緊急預備金的市價與利息不混進生活費）
   const reconcilePeriods = (recurring = recurringSummary()) => Snapshots.periods(ledger.snapshots, recurring.items, ledger.entries, livingSpendAccountIds(recurring).ids);
+  // 核對推算出的帳戶互轉預設直接記進帳本（過往核對一併補；規則在 Snapshots.syncInferred）。
+  // 核對、帳目、固定項目任何一個改動後都要呼叫；沒變動不寫入。回傳是否有變
+  const syncInferredTransfers = () => {
+    if (!ledger.snapshots?.length && !ledger.entries.some(e => e.inferredFromSnapshot)) return false;
+    const recurring = recurringSummary();
+    const r = Snapshots.syncInferred({ snapshots: ledger.snapshots || [], flows: recurring.items, entries: ledger.entries, scopeIds: livingSpendAccountIds(recurring).ids, dismissed: ledger.dismissedInferred || [] });
+    if (r.changed) { ledger.entries = r.entries; IO.markDirty(); }
+    return r.changed;
+  };
   // 實際生活費的唯一來源（首頁、預算頁都讀這裡）：帳戶核對之間的殘差按天數分攤（Snapshots.livingActual），
   // 不用逐筆明細加總（只記特別花費的人，明細加總不是生活費）。核對不足時 source 為 null，不建議預算
   const livingEstimate = (recurring, spendIds, payday, health = null) => {
@@ -711,6 +720,7 @@ const App = (() => {
       changed = true;
     }
     if (changed) IO.markDirty();
+    syncInferredTransfers();
   };
 
   // ---------- 共用小工具 ----------
@@ -1660,6 +1670,7 @@ const App = (() => {
       entry.essential = type === 'expense' ? linked.item.essential !== false : null;
     }
     ledger.entries.push(entry);
+    syncInferredTransfers();
     IO.markDirty();
     $('#f-amount').value = '';
     $('#f-fee').value = '';
@@ -1671,7 +1682,10 @@ const App = (() => {
   };
 
   const deleteEntry = (id) => {
+    // 使用者刪掉自動推算的轉帳＝不同意這個推算，記下來不再自動補回
+    if (ledger.entries.find(e => e.id === id)?.inferredFromSnapshot) ledger.dismissedInferred = [...(ledger.dismissedInferred || []), id];
     ledger.entries = ledger.entries.filter((e) => e.id !== id);
+    syncInferredTransfers();
     IO.markDirty();
     renderLedger();
   };
@@ -1684,6 +1698,7 @@ const App = (() => {
     if (Number.isFinite(cents) && cents > 0) entry.amountCents = entry.amountCents < 0 ? -cents : cents;
     entry.status = 'realized';
     entry.note = String(entry.note || '').replace(/（[^（）]*預測[^（）]*）$/, '');
+    syncInferredTransfers();
     IO.markDirty();
     renderAll();
   };
@@ -2261,9 +2276,13 @@ const App = (() => {
         const errors = Snapshots.validate(candidate);
         if (errors.length) { status.textContent = errors[0]; return; }
         ledger.snapshots = candidate;
-        snapshotMessage = same ? `已更新 ${next.date} 的核對。` : `已儲存 ${next.date} 的核對。`;
+        // 核對改了：重算推算轉帳；被改掉的核對留下的刪除記錄也一併失效（id 含核對 id，同一次核對重填要重新推算）
+        ledger.dismissedInferred = (ledger.dismissedInferred || []).filter(d => !d.startsWith(`inferred-${next.id}-`));
+        syncInferredTransfers();
+        const added = ledger.entries.filter(e => e.inferredFromSnapshot === next.id).length;
+        snapshotMessage = `${same ? `已更新 ${next.date} 的核對。` : `已儲存 ${next.date} 的核對。`}${added ? `推算出 ${added} 筆沒記的帳戶轉帳，已自動記入帳本。` : ''}`;
         IO.markDirty();
-        renderSnapshots();
+        renderLedger();
       } }),
       status
     );
@@ -2392,7 +2411,8 @@ const App = (() => {
           el('button', { class: 'btn small danger', text: pendingSnapshotDelete === s.id ? '確定刪除' : '刪除', onclick: () => {
             if (pendingSnapshotDelete !== s.id) { pendingSnapshotDelete = s.id; renderSnapshots(); return; }
             ledger.snapshots = ledger.snapshots.filter(x => x.id !== s.id);
-            pendingSnapshotDelete = null; IO.markDirty(); renderSnapshots();
+            syncInferredTransfers();
+            pendingSnapshotDelete = null; IO.markDirty(); renderLedger();
           } })
         ]);
       box.append(el('details', {}, [el('summary', { text: `核對紀錄（${sorted.length} 筆）` }),
