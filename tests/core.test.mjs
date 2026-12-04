@@ -1634,6 +1634,66 @@ test('核對：轉到沒核對的帳戶、一般手記收入、範圍外帳戶�
   assert.equal(Snap.explainIssue({ code: 'x' }, fmt, id => id), null);
 });
 
+test('核對：兩帳戶餘額一減一增剛好相同＝推算出沒記的轉帳，不報漏記、不算生活花費', () => {
+  const e = (o) => ({ currency: 'TWD', rateToTWD: 1, status: 'realized', ...o });
+  const food = e({ id: 'f', date: '2026-10-11', type: 'expense', account: 'main', amountCents: -50000 });
+  const snaps = [{ id: 'a', date: '2026-10-01', balances: { main: 1000000, sav: 0 } }, { id: 'b', date: '2026-10-31', balances: { main: 750000, sav: 200000 } }];
+  const [p] = Snap.periods(snaps, [], [food]);
+  assert.equal(JSON.stringify(p.total.inferredTransfers), JSON.stringify([{ fromAccountId: 'main', toAccountId: 'sav', cents: 200000 }]));
+  assert.ok(p.total.issues.some(i => i.code === 'inferredTransfer' && i.cents === 200000));
+  assert.ok(!p.total.issues.some(i => i.code === 'missingSpend' || i.code === 'missingIncome'));
+  assert.equal(p.total.livingCents, 50000);
+  // 儲蓄帳戶不計入生活費範圍：轉出的 200,000 不能算成花費
+  const [q] = Snap.periods(snaps, [], [food], new Set(['main']));
+  assert.equal(q.total.livingCents, 50000);
+  assert.ok(Snap.explainIssue(p.total.issues.find(i => i.code === 'inferredTransfer'), String, id => id).text.includes('可能轉了'));
+  // 金額對不上就不配對，維持原本的漏記提示
+  const [r] = Snap.periods([snaps[0], { ...snaps[1], balances: { main: 750000, sav: 190000 } }], [], [food]);
+  assert.equal(r.total.inferredTransfers.length, 0);
+  assert.ok(r.total.issues.some(i => i.code === 'missingSpend'));
+});
+
+test('核對：推算轉帳預設寫進帳本、過往一併補、重算不重複、改了就更新、刪除後不再補', () => {
+  const e = (o) => ({ currency: 'TWD', rateToTWD: 1, status: 'realized', ...o });
+  const food = e({ id: 'f', date: '2026-10-11', type: 'expense', account: 'main', amountCents: -50000 });
+  const snaps = [
+    { id: 's1', date: '2026-09-01', balances: { main: 1000000, sav: 0, inv: 0 } },
+    { id: 's2', date: '2026-10-01', balances: { main: 700000, sav: 200000, inv: 100000 } },   // 過往：一邊少 300,000＝兩邊各多 200,000、100,000
+    { id: 's3', date: '2026-11-01', balances: { main: 650000, sav: 200000, inv: 100000 } },   // 只有花費 50,000（有記）
+  ];
+  const sync = (entries, extra = {}) => Snap.syncInferred({ snapshots: snaps, flows: [], entries, ...extra });
+  const r1 = sync([food]);
+  assert.equal(r1.changed, true);
+  const inf = r1.entries.filter(x => x.inferredFromSnapshot);
+  assert.equal(inf.length, 2);                                    // 一對多拆成兩筆
+  assert.ok(inf.every(x => x.type === 'transfer' && x.fromAccount === 'main' && x.status === 'realized' && x.date === '2026-10-01'));
+  assert.equal(inf.map(x => x.amountCents).sort((a, b) => a - b).join(), '100000,200000');
+  // 冪等：再跑一次沒有變動、id 不重複
+  const r2 = sync(r1.entries);
+  assert.equal(r2.changed, false);
+  assert.equal(new Set(r2.entries.map(x => x.id)).size, r2.entries.length);
+  // 記入帳本後：兩期都對得上、沒有漏記、生活費只有真正的花費；提示改成「已自動記入」
+  const ps = Snap.periods(snaps, [], r2.entries);
+  const old = ps.find(p => p.to === '2026-10-01');
+  assert.equal(old.total.unrecordedCents, 0);
+  assert.ok(!old.total.issues.some(i => i.code === 'missingSpend' || i.code === 'missingIncome'));
+  assert.equal(old.total.issues.filter(i => i.code === 'inferredTransfer' && i.recorded).length, 2);
+  assert.equal(old.total.inferredTransfers.length, 0);
+  // 核對改掉（不再一減一增）→ 推算帳目自動移除，不留垃圾
+  const edited = snaps.map(s => s.id === 's2' ? { ...s, balances: { main: 700000, sav: 200000, inv: 90000 } } : s);
+  const r3 = Snap.syncInferred({ snapshots: edited, flows: [], entries: r2.entries });
+  assert.equal(r3.entries.filter(x => x.inferredFromSnapshot).length, 0);
+  // 使用者刪掉其中一筆＝不同意，之後不再補回
+  const gone = inf.find(x => x.amountCents === 100000).id;
+  const r4 = sync(r2.entries.filter(x => x.id !== gone), { dismissed: [gone] });
+  assert.equal(r4.entries.filter(x => x.inferredFromSnapshot).length, 1);
+  // 計入範圍只有 main：轉到範圍外帳戶是資金移動，生活費不受影響
+  const scoped = Snap.periods(snaps, [], r2.entries, new Set(['main'])).find(p => p.to === '2026-10-01');
+  assert.equal(scoped.total.livingCents, 0);
+  // 沒有任何核對：什麼都不動
+  assert.equal(Snap.syncInferred({ snapshots: [], flows: [], entries: [food] }).changed, false);
+});
+
 test('轉入後展望：說明用途、離目標還差多少、再幾個月達成；轉帳指示與分配狀態同一句', () => {
   const P = api.Planning;
   const o = (extra) => P.transferOutlook({ label: '緊急預備金', targetCents: 6000000, monthlyCents: 500000, ...extra });
