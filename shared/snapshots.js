@@ -129,13 +129,14 @@ const Snapshots = (() => {
         // expense would inflate it, so livingCents excludes them (same account set as livingCents)
         const all = new Set(counted.map(x => x.id));
         let floatingInCents = 0, floatingOutCents = 0, manualInCents = 0, transferOutCents = 0, noRate = 0;
-        const recorded = [];
+        const recorded = [], transferNet = new Map();
         for (const e of entries) {
           if (e.status === 'projected' || e.recurringFlowId || matched.has(e.id) || !(e.date > a.date && e.date <= b.date)) continue;
           if (e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
           if (e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
           for (const [id, cents] of Money.entryDeltas(e)) {
             if (resid.has(id)) resid.set(id, resid.get(id) - cents);
+            if (e.type === 'transfer') transferNet.set(id, (transferNet.get(id) || 0) + cents);
             if (!all.has(id)) continue;
             if (e.floating) { if (cents > 0) floatingInCents += cents; else floatingOutCents -= cents; }
             // 一般手記收入（退款、獎金…）讓餘額變多，不是生活花費變少，加回去
@@ -144,7 +145,12 @@ const Snapshots = (() => {
             else if (e.type === 'transfer' && !all.has(e.fromAccount === id ? e.toAccount : e.fromAccount)) transferOutCents -= cents;
           }
         }
-        for (const x of accounts) x.unrecordedCents = resid.has(x.id) ? resid.get(x.id) : null;
+        for (const x of accounts) {
+          x.unrecordedCents = resid.has(x.id) ? resid.get(x.id) : null;
+          // 已記帳的轉帳（含自動推算的）讓餘額變動，不是花費：各帳戶「推算用掉」要把它扣回去（加總不受影響）
+          x.transferCents = transferNet.get(x.id) || 0;
+          x.spentCents = x.outflowCents + x.transferCents;
+        }
         total.unrecordedCents = [...resid.values()].reduce((s, v) => s + v, 0);
         total.floatingInCents = floatingInCents;
         total.floatingOutCents = floatingOutCents;

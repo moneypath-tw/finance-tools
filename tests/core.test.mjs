@@ -1668,6 +1668,11 @@ test('核對：推算轉帳預設寫進帳本、過往一併補、重算不重�
   assert.equal(inf.length, 2);                                    // 一對多拆成兩筆
   assert.ok(inf.every(x => x.type === 'transfer' && x.fromAccount === 'main' && x.status === 'realized' && x.date === '2026-10-01'));
   assert.equal(inf.map(x => x.amountCents).sort((a, b) => a - b).join(), '100000,200000');
+  // 各帳戶「推算用掉」已扣掉記進帳本的轉帳：main 少 300,000 全是轉出，不是花費；加總不變
+  const per = Snap.periods(snaps, [], r1.entries).find(x => x.to === '2026-10-01');
+  assert.equal(per.accounts.find(a => a.id === 'main').spentCents, 0);
+  assert.equal(per.accounts.find(a => a.id === 'sav').spentCents, 0);
+  assert.equal(per.total.outflowCents, 0);
   // 冪等：再跑一次沒有變動、id 不重複
   const r2 = sync(r1.entries);
   assert.equal(r2.changed, false);
