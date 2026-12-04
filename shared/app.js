@@ -2325,7 +2325,8 @@ const App = (() => {
         ]),
         foldNotes('recon-used-how', '「用掉」怎麼算', [
           '用掉＝期初＋計畫存入（固定出入帳）−期末，是推算值，不是逐筆明細。',
-          '互轉沒有記錄時，個別帳戶會一邊多花、一邊多存，全部加總不受影響。',
+          '有記帳的互轉不算花費；兩邊餘額一減一增的會自動推算記入。',
+          '沒記、也配不出另一邊的互轉，會讓個別帳戶一邊多花、一邊多存；加總不受影響。',
           '利息、退款、計畫外收入會讓數字變成「多出」。',
           '第一次核對的新帳戶可填期初餘額；沒填以 0 計。這次或上次沒填的帳戶不計入。',
           '生活花費只算計入的帳戶；轉帳、退款、獎金不算花費。原因見下方。'
@@ -2336,11 +2337,11 @@ const App = (() => {
             rows.length ? el('ul', {}, rows.map(r => el('li', {}, [el('strong', { text: r.text }), el('br'), el('small', { text: r.fix })])))
               : el('p', { class: 'notice', text: '這一期每個帳戶都對得上帳目，沒有發現缺漏。' })]);
         })(),
-        el('details', {}, [el('summary', { text: '各帳戶明細（互轉未記錄時僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
+        el('details', {}, [el('summary', { text: '各帳戶明細（已扣掉有記帳的轉帳；沒記又配不出的互轉仍僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, ['帳戶', '期初', '計畫存入', '期末', '推算用掉'].map(h => el('th', { text: h })))]),
           el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: a.isNew ? `${nameOf(a.id)}（新帳戶，期初以 0 計；可在核對補填）` : nameOf(a.id) }),
             ...[a.startCents, a.inCents, a.endCents].map(v => el('td', { class: 'mono', text: Money.formatTWD(v) })),
-            el('td', { class: 'mono', text: outflowText(a.outflowCents) })])))
+            el('td', { class: 'mono', text: outflowText(a.spentCents ?? a.outflowCents) })])))
         ])])]),
         el('h3', { text: '各期比較' }),
         ...(() => {
