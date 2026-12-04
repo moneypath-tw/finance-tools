@@ -1596,6 +1596,18 @@ test('核對：浮動收支計入對帳，生活花費扣掉浮動收支的影�
   assert.equal(Snap.periods(snaps, [])[0].total.livingCents, -50000); // 不給帳目時維持舊算法
 });
 
+test('核對：排程帳目確認入帳時改過金額，以實際金額推算生活花費（不把差額當漏記）', () => {
+  const flows = [{ id: 'rent', type: 'expense', accountId: 'main', grossCents: 100000, dayOfMonth: 5 }];
+  const snaps = [{ id: 'a', date: '2026-10-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-10-31', balances: { main: 1000000 - 105000 - 50000 } }];
+  const food = { id: 'food', date: '2026-10-11', type: 'expense', category: '食', account: 'main', currency: 'TWD', rateToTWD: 1, amountCents: -50000, status: 'realized' };
+  const rent = (status) => ({ id: 'recurring-rent-2026-10', recurringFlowId: 'rent', date: '2026-10-05', type: 'expense', account: 'main', currency: 'TWD', rateToTWD: 1, amountCents: -105000, status });
+  const [done] = Snap.periods(snaps, flows, [rent('realized'), food]);
+  assert.deepEqual([done.total.fixedOutCents, done.total.livingCents, done.total.unrecordedCents], [105000, 50000, 0]);
+  // 還沒確認（預測）就仍用排程金額
+  const [proj] = Snap.periods(snaps, flows, [rent('projected'), food]);
+  assert.equal(proj.total.fixedOutCents, 100000);
+});
+
 test('轉入後展望：說明用途、離目標還差多少、再幾個月達成；轉帳指示與分配狀態同一句', () => {
   const P = api.Planning;
   const o = (extra) => P.transferOutlook({ label: '緊急預備金', targetCents: 6000000, monthlyCents: 500000, ...extra });

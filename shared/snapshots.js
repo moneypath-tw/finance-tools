@@ -32,18 +32,24 @@ const Snapshots = (() => {
   // items 必須是 Money.calcRecurringMonthly 算好的固定項目（已排除停用、帶換算後金額）；
   // 每一筆的日期與金額取自 Money.flowEvents（與帳本預測帳目同一份排程：非月繳只算繳款月、租屋按繳租月、租屋補助入帳）。
   // money.js 載入在後，呼叫時才取用
-  const planned = (items, from, to) => {
+  // entries（可省略）：已「確認入帳」的排程帳目（同 id、status realized）改過金額時，以實際金額為準；
+  // 不然差額會落進生活花費，還被誤判成漏記。沒確認的仍用排程金額。
+  const planned = (items, from, to, entries = null) => {
     const out = {};
     const add = (id, key, cents) => {
       if (!id) return;
       out[id] = out[id] || { inCents: 0, fixedOutCents: 0 };
       out[id][key] += cents;
     };
+    const confirmed = new Map();
+    for (const e of entries || []) if (e.recurringFlowId && e.status === 'realized') confirmed.set(e.id, e);
     const dayAfter = Money.ymd(new Date(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10) + 1));
     for (const ev of Money.flowEvents(items, dayAfter, to)) {
-      if (ev.type === 'income') add(ev.accountId, 'inCents', ev.cents);
-      else if (ev.type === 'saving') { add(ev.accountId, 'inCents', ev.cents); add(ev.fromAccountId, 'inCents', -ev.cents); }
-      else if (ev.type === 'expense') add(ev.accountId, 'fixedOutCents', ev.cents);
+      const actual = confirmed.has(ev.id) ? Money.entryTWDCents(confirmed.get(ev.id)) : null;
+      const cents = actual === null || actual === 0 ? ev.cents : Math.abs(actual);
+      if (ev.type === 'income') add(ev.accountId, 'inCents', cents);
+      else if (ev.type === 'saving') { add(ev.accountId, 'inCents', cents); add(ev.fromAccountId, 'inCents', -cents); }
+      else if (ev.type === 'expense') add(ev.accountId, 'fixedOutCents', cents);
     }
     return out;
   };
@@ -60,7 +66,7 @@ const Snapshots = (() => {
       const a = sorted[i - 1], b = sorted[i];
       Object.keys(a.balances || {}).forEach((id) => seen.add(id));
       const days = Math.round((dateValue(b.date) - dateValue(a.date)) / DAY);
-      const plan = planned(flows, a.date, b.date);
+      const plan = planned(flows, a.date, b.date, entries);
       const accounts = Object.keys(b.balances || {})
         .filter((id) => Number.isInteger(b.balances[id]) && (Number.isInteger(a.balances?.[id]) || !seen.has(id)))
         .map((id) => {
