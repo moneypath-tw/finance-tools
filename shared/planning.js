@@ -75,6 +75,13 @@ const Planning = (() => {
     }
     return { matched, duplicates };
   };
+  // 新增帳目時可對應的固定項目排程（收入或支出）：已確認入帳的不再列出，選了就是那一筆的實際入帳，
+  //   id 與排程帳目相同（recurring-<flowId>-<YYYY-MM>），所以排程、核對、本期應扣都只算這一筆，不重複扣
+  const linkableFlowEvents = ({ entries, items, from, to, type }) => {
+    if (type !== 'expense' && type !== 'income') return [];
+    const realized = new Set((entries || []).filter(e => e.recurringFlowId && e.status === 'realized').map(e => e.id));
+    return Money.flowEvents(items, from, to).filter(ev => ev.type === type && !realized.has(ev.id));
+  };
   // Floating cash flows (entry.floating) in [from, to); omit from/to for all time. Only realized entries count.
   //   rows: per type+nature, largest first; outCents is a positive magnitude; netCents = in − out
   const floatingSummary = (entries, from = '', to = '9999-12-31') => {
@@ -735,5 +742,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();

@@ -31,8 +31,15 @@ const Money = (() => {
     }
     return Math.round(amountCents * rateToTWD);
   };
-  // 帳目換成台幣；缺匯率等無法換算時回 null，由呼叫端決定略過或當 0
-  const entryTWDCents = (e) => { try { return toTWDCents(e.amountCents, e.currency, e.rateToTWD); } catch { return null; } };
+  // 帳目對帳戶的台幣現金影響；缺匯率等無法換算時回 null，由呼叫端決定略過或當 0
+  // 支出的手續費（feeCents，正數、同幣別）另外加在金額上一起扣：回傳值已含手續費，
+  // 所以餘額、生活花費、固定支出配對、核對對帳都從這一處取，不各自再加
+  const entryTWDCents = (e) => {
+    try {
+      const amount = toTWDCents(e.amountCents, e.currency, e.rateToTWD);
+      return e.type === 'expense' && e.feeCents > 0 ? amount - toTWDCents(e.feeCents, e.currency, e.rateToTWD) : amount;
+    } catch { return null; }
+  };
   // 一筆帳目對各帳戶餘額的影響 [[accountId, cents], ...]（帳戶餘額、核對對帳的唯一算法）；
   // 支出的 amountCents 本身帶負號，轉帳是轉出帳戶減、轉入帳戶加
   const entryDeltas = (entry) => {
@@ -66,13 +73,8 @@ const Money = (() => {
       if (!filterFn(e)) continue;
       const k = keyFn(e);
       if (k === null || k === undefined) continue;
-      let twd;
-      try {
-        twd = toTWDCents(e.amountCents, e.currency, e.rateToTWD);
-      } catch (err) {
-        twd = 0; // 缺匯率的紀錄先跳過加總，畫面上另外會提示
-      }
-      out[k] = (out[k] || 0) + twd;
+      // 缺匯率的紀錄先跳過加總（當 0），畫面上另外會提示
+      out[k] = (out[k] || 0) + (entryTWDCents(e) ?? 0);
     }
     return out;
   };
@@ -84,7 +86,7 @@ const Money = (() => {
     const monthCount = (ey - sy) * 12 + em - sm + 1;
     const totals = {};
     for (const e of expenses) {
-      const amount = Math.abs(toTWDCents(e.amountCents, e.currency, e.rateToTWD));
+      const amount = Math.abs(entryTWDCents(e) ?? 0);
       const key = e.floating ? `浮動｜${e.nature}` : (e.category || '未分類');
       totals[key] = (totals[key] || 0) + amount;
     }
@@ -169,7 +171,8 @@ const Money = (() => {
         return { ...f, grossCents: amount, netCents: payroll.net, payroll, income };
       }
       const housingCalc = f.type === 'expense' && f.housing ? calcHousing(f.housing) : null;
-      const amount = housingCalc ? housingCalc.monthlyCents : Math.abs(Number(f.amountCents) || 0);
+      // 月化金額含手續費（每次扣款的手續費 ÷ 繳款週期月數），固定支出合計、必要／非必要支出與每月預算因此都含手續費
+      const amount = housingCalc ? housingCalc.monthlyCents : Math.abs(Number(f.amountCents) || 0) + Math.round(flowFeeCents(f) / flowPayCycle(f));
       if (f.type === 'saving') return { ...f, grossCents: amount, netCents: 0, payroll: null };
       // 租屋的扣款日以繳租日為準（flowEvents 讀 dayOfMonth），不靠 App 同步寫回，舊資料的 dayOfMonth 過期也不會錯
       return { ...f, ...(housingCalc?.payDay ? { dayOfMonth: housingCalc.payDay } : {}), grossCents: amount, netCents: -amount, payroll: null, housingCalc };
@@ -350,14 +353,16 @@ const Money = (() => {
 
   // 一般固定支出也跟房租一樣可選繳款週期：amountCents 是每月金額，從 payStartMonth 起每 cycle 個月付一次「每月金額 × 週期」
   const flowPayCycle = (flow) => (RENT_CYCLES.includes(Number(flow?.payCycleMonths)) ? Number(flow.payCycleMonths) : 1);
+  // 固定支出每次扣款另收的手續費（分，台幣）：只有一般固定支出有；租屋與收入、儲蓄沒有
+  const flowFeeCents = (flow) => (flow?.type === 'expense' && !flow.housing ? Math.max(0, Math.round(Number(flow.feeCents) || 0)) : 0);
   const flowDueInMonth = (flow, ym) => {
     const monthlyCents = Math.abs(Math.round(Number(flow?.amountCents) || 0));
     const cycle = flowPayCycle(flow);
-    if (cycle === 1) return monthlyCents;
+    if (cycle === 1) return monthlyCents + flowFeeCents(flow);
     const s = /^(\d{4})-(\d{2})$/.exec(flow.payStartMonth || ''), m = /^(\d{4})-(\d{2})$/.exec(ym || '');
     if (!s || !m) return 0;
     const diff = ymIndex(+m[1], +m[2]) - ymIndex(+s[1], +s[2]);
-    return diff >= 0 && diff % cycle === 0 ? monthlyCents * cycle : 0;
+    return diff >= 0 && diff % cycle === 0 ? monthlyCents * cycle + flowFeeCents(flow) : 0;
   };
   // 固定項目（calcRecurringMonthly 的 items）在某月實際的現金流金額：租屋按繳租月、非月繳按繳款月、其餘每月
   const flowDueCents = (item, ym) => {
@@ -959,6 +964,6 @@ const Money = (() => {
   const SALARY_GROWTH_WARN_RATE = 0.08;
   return {
     SALARY_GROWTH_WARN_RATE, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, groupSum, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
-    getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
+    getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
   };
 })();

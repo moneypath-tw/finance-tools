@@ -2226,3 +2226,50 @@ test('浮動收支說明：旅遊算進帳戶餘額與核對、不算生活花�
   assert.ok(lines.some((l) => l.includes('不算') && l.includes('生活花費')));
   assert.ok(lines.length <= 6 && lines.every((l) => (l.match(/。/g) || []).length <= 1));
 });
+
+// ---------- 手續費、對應固定項目、立即保存（2026-12） ----------
+const feeEntry = (id, extra = {}) => ({ id, date: '2026-12-05', type: 'expense', category: '餐飲', account: 'main', currency: 'TWD', rateToTWD: 1, amountCents: -100000, status: 'realized', ...extra });
+
+test('手續費：另外加在金額上、從同帳戶一起扣、算生活花費', () => {
+  const M = api.Money;
+  const e = feeEntry('a', { feeCents: 3000 });
+  assert.equal(M.entryTWDCents(e), -103000);
+  assert.equal(M.entryTWDCents(feeEntry('b')), -100000);
+  assert.equal(M.entryTWDCents({ ...e, type: 'income', amountCents: 100000 }), 100000);
+  assert.deepEqual(JSON.parse(JSON.stringify(M.entryDeltas(e))), [['main', -103000]]);
+  assert.equal(api.Planning.livingSpendCents([e], new Set(['main']), '2026-12-01', '2027-01-01'), 103000);
+});
+
+test('手續費：固定支出的每次手續費算進固定支出與排程到期金額', () => {
+  const M = api.Money;
+  const items = M.calcRecurringMonthly([
+    { id: 'q', type: 'expense', accountId: 'm', amountCents: 300000, feeCents: 3000, payCycleMonths: 3, payStartMonth: '2026-01', dayOfMonth: 5 },
+    { id: 'in', type: 'income', accountId: 'm', amountCents: 500000, feeCents: 9999, dayOfMonth: 1 }
+  ]).items;
+  assert.equal(M.flowEvents(items, '2026-01-01', '2026-01-31').find(e => e.id === 'recurring-q-2026-01').cents, 903000);
+  assert.equal(M.flowEvents(items, '2026-01-01', '2026-01-31').find(e => e.id === 'recurring-in-2026-01').cents, 500000);
+});
+
+test('手續費驗證：不可為負、不可用在收入或非支出固定項目', () => {
+  const V = api.Validation;
+  assert.equal(V.validateLedger({ entries: [feeEntry('a', { feeCents: 3000 })] }).valid, true);
+  for (const bad of [{ feeCents: -1 }, { feeCents: 1.5 }, { type: 'income', amountCents: 100000, feeCents: 100 }]) {
+    assert.ok(V.validateLedger({ entries: [feeEntry('a', bad)] }).errors.some(e => e.code === 'INVALID_FEE'), JSON.stringify(bad));
+  }
+});
+
+test('對應固定項目：已實現的排程帳目不再列為可對應，且不算生活花費', () => {
+  const P = api.Planning, M = api.Money;
+  const items = M.calcRecurringMonthly([{ id: 'rent', type: 'expense', accountId: 'main', amountCents: 800000, dayOfMonth: 5 }]).items;
+  const args = { items, type: 'expense', from: '2026-12-01', to: '2026-12-31' };
+  assert.deepEqual([...P.linkableFlowEvents({ entries: [], ...args }).map(e => e.id)], ['recurring-rent-2026-12']);
+  const linked = feeEntry('recurring-rent-2026-12', { recurringFlowId: 'rent', category: '固定支出', amountCents: -800000, feeCents: 3000 });
+  assert.equal(P.linkableFlowEvents({ entries: [linked], ...args }).length, 0);
+  assert.equal(P.livingSpendCents([linked], new Set(['main']), '2026-12-01', '2027-01-01'), 0);
+});
+
+test('立即保存：IO 提供 saveNow、頁尾有按鈕並接上', () => {
+  assert.match(fs.readFileSync(path.join(root, 'shared/io.js'), 'utf8'), /saveNow/);
+  assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="save-now"/);
+  assert.match(fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8'), /#save-now'\)\.addEventListener\('click', \(\) => IO\.saveNow\(\)\)/);
+});

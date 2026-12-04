@@ -157,6 +157,15 @@ const IO = (() => {
     historyTimer = setTimeout(saveHistory, 800);
     scheduleBoundFileSave();
   };
+  // 手動「立即保存」：自動保存之外的保險，按一下就把本機、滾動版本、綁定檔案全部再寫一次
+  const saveNow = async () => {
+    clearTimeout(historyTimer);
+    clearTimeout(fileSaveTimer);
+    if (!saveCurrent()) return false;
+    await saveHistory();
+    if (boundFileHandle) return saveBoundFile({ requestPermission: true });
+    return true;
+  };
   const clearDirty = () => { dirty = false; };
   const configurePersistence = (provider, listener) => { stateProvider = provider; statusListener = listener || null; };
   const loadWorkspace = () => {
@@ -270,5 +279,5 @@ const IO = (() => {
       reader.readAsText(file);
     });
 
-  return { markDirty, clearDirty, configurePersistence, loadWorkspace, loadPreviousWorkspace, saveCurrent, requestPersistentStorage, initializeFileBinding, bindWorkspaceFile, unbindWorkspaceFile, saveBoundFile, getBindingInfo, exportJson, exportWorkspace, importJsonFile };
+  return { markDirty, clearDirty, configurePersistence, loadWorkspace, loadPreviousWorkspace, saveCurrent, saveNow, requestPersistentStorage, initializeFileBinding, bindWorkspaceFile, unbindWorkspaceFile, saveBoundFile, getBindingInfo, exportJson, exportWorkspace, importJsonFile };
 })();
