@@ -2273,3 +2273,24 @@ test('立即保存：IO 提供 saveNow、頁尾有按鈕並接上', () => {
   assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="save-now"/);
   assert.match(fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8'), /#save-now'\)\.addEventListener\('click', \(\) => IO\.saveNow\(\)\)/);
 });
+
+test('核對：新帳戶填了期初餘額就照填的算（本來就有的錢不被當成多出來），沒填維持以 0 計；期初格式被驗證', () => {
+  const base = [{ id: 'a', date: '2026-01-01', balances: { x: 5000000 } }];
+  // y 本來就有 10 萬、沒動：填期初 10 萬 → 用掉 0；沒填 → 被當成多出 10 萬
+  const withOpening = Snap.periods([...base, { id: 'b', date: '2026-01-31', balances: { x: 5000000, y: 10000000 }, openings: { y: 10000000 } }], []);
+  assert.equal(withOpening[0].total.outflowCents, 0);
+  assert.equal(withOpening[0].accounts.find(a => a.id === 'y').isNew, false);
+  const without = Snap.periods([...base, { id: 'b', date: '2026-01-31', balances: { x: 5000000, y: 10000000 } }], []);
+  assert.equal(without[0].total.outflowCents, -10000000);
+  assert.equal(without[0].accounts.find(a => a.id === 'y').isNew, true);
+  for (const bad of [{ y: 1.5 }, { z: 100 }, null]) {
+    assert.ok(Snap.validate([{ id: 'b', date: '2026-01-31', balances: { y: 100 }, openings: bad }]).length, JSON.stringify(bad));
+  }
+  assert.deepEqual([...Snap.validate([{ id: 'b', date: '2026-01-31', balances: { y: 100 }, openings: { y: 50 } }])], []);
+});
+
+test('核對表單：新帳戶的期初欄位存進 openings，只給沒有紀錄的帳戶', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.match(src, /openingInputs\[a\.id\] = el\('input'/);
+  assert.match(src, /\{ openings \} : \{\}/);
+});

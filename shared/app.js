@@ -2221,7 +2221,7 @@ const App = (() => {
     const sorted = [...ledger.snapshots].sort((a, b) => a.date.localeCompare(b.date));
     const last = sorted[sorted.length - 1];
     const nameOf = (id) => accounts.find(a => a.id === id)?.name || id;
-    const inputs = {};
+    const inputs = {}, openingInputs = {};
     const floorById = Object.fromEntries(fixedFloorsNow().map(f => [f.accountId, f]));
     const dateInput = el('input', { type: 'date', value: localToday() });
     const noteInput = el('input', { type: 'text', placeholder: '想到再寫，例如：繳了年度保險' });
@@ -2236,6 +2236,8 @@ const App = (() => {
         el('tbody', {}, accounts.map(a => {
           const prev = last?.balances?.[a.id];
           inputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', value: prev !== undefined ? Money.toYuan(prev) : '' });
+          // 以前沒填過的帳戶：可填它一開始有多少，沒填就以 0 計（推算在 Snapshots.periods）。第一次核對沒有「上一期」，不用填
+          if (sorted.length && !sorted.some(s => s.balances?.[a.id] !== undefined)) openingInputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', placeholder: '空白＝0（從別處轉入）' });
           // 有固定扣款的帳戶才有下限（Planning.accountFloors）；填的餘額低於下限只標紅提醒，不擋儲存
           const floor = floorById[a.id];
           const hint = el('small', { class: 'mono', text: floor ? `扣款前一天至少 ${Money.formatTWD(floor.beforeCents)}` : '' });
@@ -2243,7 +2245,7 @@ const App = (() => {
             const mark = () => hint.classList.toggle('neg', inputs[a.id].value !== '' && Money.toCents(Number(inputs[a.id].value)) < floor.beforeCents);
             inputs[a.id].addEventListener('input', mark); mark();
           }
-          return el('tr', {}, [el('td', {}, [document.createTextNode(a.name), ...(floor ? [document.createElement('br'), hint] : [])]), el('td', { class: 'mono', text: prev !== undefined ? Money.formatTWD(prev) : '—' }), el('td', {}, [inputs[a.id]])]);
+          return el('tr', {}, [el('td', {}, [document.createTextNode(a.name), ...(floor ? [document.createElement('br'), hint] : [])]), el('td', { class: 'mono', text: prev !== undefined ? Money.formatTWD(prev) : '—' }), el('td', {}, [inputs[a.id], ...(openingInputs[a.id] ? [document.createElement('br'), el('small', { text: '期初餘額（選填）' }), openingInputs[a.id]] : [])])]);
         }))
       ])]),
       el('div', { class: 'field' }, [el('label', { text: '備註（可空白）' }), noteInput]),
@@ -2251,8 +2253,10 @@ const App = (() => {
         const balances = {};
         for (const [id, input] of Object.entries(inputs)) if (input.value !== '') balances[id] = Money.toCents(Number(input.value));
         if (!dateInput.value || !Object.keys(balances).length) { status.textContent = '請填日期和至少一個帳戶的餘額。'; return; }
+        const openings = {};
+        for (const [id, input] of Object.entries(openingInputs)) if (input.value !== '' && balances[id] !== undefined) openings[id] = Money.toCents(Number(input.value));
         const same = ledger.snapshots.find(s => s.date === dateInput.value);
-        const next = { id: same?.id || createEntryId(), date: dateInput.value, balances, note: noteInput.value.trim() };
+        const next = { id: same?.id || createEntryId(), date: dateInput.value, balances, ...(Object.keys(openings).length ? { openings } : {}), note: noteInput.value.trim() };
         const candidate = same ? ledger.snapshots.map(s => s === same ? next : s) : [...ledger.snapshots, next];
         const errors = Snapshots.validate(candidate);
         if (errors.length) { status.textContent = errors[0]; return; }
@@ -2304,7 +2308,7 @@ const App = (() => {
           '用掉＝期初＋計畫存入（固定出入帳）−期末，是推算值，不是逐筆明細。',
           '互轉沒有記錄時，個別帳戶會一邊多花、一邊多存，全部加總不受影響。',
           '利息、退款、計畫外收入會讓數字變成「多出」。',
-          '第一次核對的新帳戶期初以 0 計；這次或上次沒填的帳戶不計入。',
+          '第一次核對的新帳戶可填期初餘額；沒填以 0 計。這次或上次沒填的帳戶不計入。',
           '生活花費只算計入的帳戶；轉帳、退款、獎金不算花費。原因見下方。'
         ]),
         (() => {
@@ -2315,7 +2319,7 @@ const App = (() => {
         })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（互轉未記錄時僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, ['帳戶', '期初', '計畫存入', '期末', '推算用掉'].map(h => el('th', { text: h })))]),
-          el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: a.isNew ? `${nameOf(a.id)}（新帳戶，期初以 0 計）` : nameOf(a.id) }),
+          el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: a.isNew ? `${nameOf(a.id)}（新帳戶，期初以 0 計；可在核對補填）` : nameOf(a.id) }),
             ...[a.startCents, a.inCents, a.endCents].map(v => el('td', { class: 'mono', text: Money.formatTWD(v) })),
             el('td', { class: 'mono', text: outflowText(a.outflowCents) })])))
         ])])]),

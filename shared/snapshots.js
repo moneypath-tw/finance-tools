@@ -7,7 +7,7 @@
 //   其中固定支出 = 計畫中從這個帳戶扣的固定支出；生活花費 = 推算流出 − 固定支出
 // 推算流出為負時是「多出」（利息、退款、計畫外收入），不當成負的支出。
 // 帳戶互轉沒有記錄時，單一帳戶會一邊多花、一邊多存，但全部帳戶加總不受影響，所以總覽以加總為主。
-// 新增的帳戶（第一次出現在核對紀錄）期初以 0 計：錢通常是從其他帳戶轉入，排除它會讓加總多算一筆「用掉」。
+// 新增的帳戶（第一次出現在核對紀錄）：使用者填了期初餘額（snapshot.openings）就用它；沒填期初以 0 計——錢通常是從其他帳戶轉入，排除它會讓加總多算一筆「用掉」。
 // 以前填過、這次或上次漏填的帳戶期初／期末不明，仍不計入。
 // 核對日期不固定（月初、月中都可能），比較各期時用每 30 天的換算值。
 
@@ -54,7 +54,7 @@ const Snapshots = (() => {
     return out;
   };
 
-  // 相鄰兩次核對之間的期間，最新的在前。計入兩次都有填餘額的帳戶，以及第一次出現的新帳戶（isNew，期初 0）。
+  // 相鄰兩次核對之間的期間，最新的在前。計入兩次都有填餘額的帳戶，以及第一次出現的新帳戶（期初用 openings，沒填＝isNew、期初 0）。
   // 給 entries 時自動對帳：total.unrecordedCents＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
   //   只算兩次都有填的帳戶；手記的固定收支已由 Planning.fixedEntryMatch 配對排除，不重複扣。負數＝有花費沒記到
   //   另給 total.floatingInCents／floatingOutCents（浮動收支），livingCents 會扣掉浮動收支的影響
@@ -70,8 +70,10 @@ const Snapshots = (() => {
       const accounts = Object.keys(b.balances || {})
         .filter((id) => Number.isInteger(b.balances[id]) && (Number.isInteger(a.balances?.[id]) || !seen.has(id)))
         .map((id) => {
-          const isNew = !seen.has(id);
-          const startCents = isNew ? 0 : a.balances[id], endCents = b.balances[id];
+          // 第一次出現的帳戶：使用者填了期初（b.openings）就照填的算；沒填才以 0 計（錢多半從別的帳戶轉入）
+          const opening = b.openings?.[id];
+          const isNew = !seen.has(id) && !Number.isInteger(opening);
+          const startCents = !seen.has(id) ? (Number.isInteger(opening) ? opening : 0) : a.balances[id], endCents = b.balances[id];
           const { inCents = 0, fixedOutCents = 0 } = plan[id] || {};
           return { id, isNew, startCents, endCents, changeCents: endCents - startCents, inCents, fixedOutCents,
                    outflowCents: startCents + inCents - endCents };
@@ -145,6 +147,8 @@ const Snapshots = (() => {
       dates.add(s.date);
       if (!s.balances || typeof s.balances !== 'object') errors.push(`第 ${i + 1} 筆核對紀錄缺少餘額`);
       else Object.values(s.balances).forEach((v) => { if (!Number.isInteger(v)) errors.push(`第 ${i + 1} 筆核對紀錄的餘額必須是整數分`); });
+      // openings（選填）：第一次出現的帳戶的期初餘額，只能對應這筆有填餘額的帳戶
+      if (s.openings !== undefined && (!s.openings || typeof s.openings !== 'object' || Object.entries(s.openings).some(([id, v]) => !Number.isInteger(v) || !Number.isInteger(s.balances?.[id])))) errors.push(`第 ${i + 1} 筆核對紀錄的期初餘額必須是整數分，且該帳戶這次要有填餘額`);
     });
     return errors;
   };
@@ -231,7 +235,7 @@ const Snapshots = (() => {
     switch (i.code) {
       case 'missingSpend': return { text: `${n} 少了 ${abs} 沒有對應帳目`, fix: '可能有花費沒記、轉到別的帳戶沒記、或餘額填錯；到帳本補記，或補一筆轉帳' };
       case 'missingIncome': return { text: `${n} 多了 ${abs} 沒有對應帳目`, fix: '可能有收入／退款／利息沒記、別的帳戶轉入沒記；投資帳戶多半是市價漲跌，可不處理' };
-      case 'newAccount': return { text: `${n} 是第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '若這筆錢本來就有、不是轉入，生活費會被少算；請記一筆轉入，或下次核對再看' };
+      case 'newAccount': return { text: `${n} 是第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '若這筆錢本來就有、不是轉入，生活費會被少算；到「核對」重填這次，並在該帳戶填期初餘額' };
       case 'skippedAccount': return { text: `${n} 上次有填、這次沒填（上次 ${fmt(i.cents)}）`, fix: '這次沒填餘額，該帳戶的進出沒算進去；補填餘額' };
       case 'noRate': return { text: `有 ${i.count} 筆外幣帳目缺匯率，推算時被略過`, fix: '到帳本補上「當下匯率」' };
       case 'outOfScope': return { text: `${n} 變動 ${fmt(i.cents)}，這個帳戶不計入生活花費`, fix: '不影響生活費；要計入就到首頁「計入生活花費的帳戶」勾選' };
