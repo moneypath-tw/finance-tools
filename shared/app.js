@@ -1500,6 +1500,12 @@ const App = (() => {
   };
 
   let lastRateByCurrency = {}; // session 記憶，不持久化
+  // 前一個月初到下個月底的固定項目排程，供新增帳目「對應固定項目」選擇
+  const linkableFlowEvents = (type) => {
+    const t = new Date(), ymd = (y, m, d) => Money.ymd(new Date(y, m, d));
+    return Planning.linkableFlowEvents({ entries: ledger.entries, items: recurringSummary().items, type,
+      from: ymd(t.getFullYear(), t.getMonth() - 1, 1), to: ymd(t.getFullYear(), t.getMonth() + 2, 0) });
+  };
 
   // ================= 帳本 Tab =================
   const renderLedgerForm = () => {
@@ -1549,6 +1555,29 @@ const App = (() => {
       el('input', { type: 'checkbox', id: 'f-reimb' }), document.createTextNode(' 可報銷')
     ]);
     const noteInput = el('input', { type: 'text', id: 'f-note', placeholder: '備註' });
+    const feeInput = el('input', { type: 'number', id: 'f-fee', min: '0', step: '1', placeholder: '手續費（同幣別，另外加收、同帳戶一起扣）' });
+    const feeField = el('div', { class: 'field', id: 'f-fee-field' }, [el('label', { text: '手續費' }), feeInput]);
+    // 對應固定項目：把這筆當成該月固定收支的實際入帳（取代排程那一筆，不會重複扣），可改金額與日期；不算生活花費
+    const flowSel = el('select', { id: 'f-flow' });
+    const flowField = el('div', { class: 'field wide', id: 'f-flow-field' }, [el('label', { text: '對應固定項目' }), flowSel]);
+    const fillFlowChoices = () => {
+      const t = typeSel.value;
+      flowSel.innerHTML = '';
+      flowSel.append(el('option', { value: '', text: '不對應（一般帳目）' }));
+      for (const ev of linkableFlowEvents(t)) flowSel.append(el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }));
+      flowField.style.display = flowSel.options.length > 1 ? '' : 'none';
+    };
+    flowSel.addEventListener('change', () => {
+      const ev = linkableFlowEvents(typeSel.value).find(x => x.id === flowSel.value);
+      if (!ev) return;
+      dateInput.value = ev.date;
+      if (ev.accountId) accSel.value = ev.accountId;
+      currencySel.value = 'TWD';
+      rateField.style.display = 'none';
+      const fee = ev.type === 'expense' ? Money.flowFeeCents(ev.item) : 0;
+      amountInput.value = String((ev.cents - fee) / 100);
+      feeInput.value = fee ? String(fee / 100) : '';
+    });
     const addBtn = el('button', { class: 'btn primary', text: '新增紀錄', onclick: addEntry });
 
     const catField = el('div', { class: 'field', id: 'f-category-field' }, [el('label', { text: '分類' }), catSel]);
@@ -1564,6 +1593,8 @@ const App = (() => {
       $('#f-essential-field').style.display = t === 'expense' ? '' : 'none';
       $('#f-reimb-field').style.display = t === 'expense' ? '' : 'none';
       incomeSourceField.style.display = t === 'income' ? '' : 'none';
+      feeField.style.display = t === 'expense' ? '' : 'none';
+      fillFlowChoices();
     });
 
     put(wrap,
@@ -1572,7 +1603,9 @@ const App = (() => {
       catField, accField, toAccField,
       el('div', { class: 'field' }, [el('label', { text: '幣別' }), currencySel]),
       el('div', { class: 'field' }, [el('label', { text: '金額' }), amountInput]),
+      feeField,
       rateField,
+      flowField,
       incomeSourceField,
       el('div', { class: 'field', id: 'f-essential-field' }, [essentialChk]),
       el('div', { class: 'field', id: 'f-reimb-field' }, [reimbChk]),
@@ -1582,6 +1615,7 @@ const App = (() => {
     accField.style.display = '';
     toAccField.style.display = 'none';
     incomeSourceField.style.display = 'none';
+    fillFlowChoices();
   };
 
   const addEntry = () => {
@@ -1597,8 +1631,14 @@ const App = (() => {
     }
     const amountYuan = type === 'expense' ? -Math.abs(rawAmount) : Math.abs(rawAmount);
     if (type === 'transfer' && $('#f-account').value === $('#f-to-account').value) { alert('轉出與轉入帳戶不可相同'); return; }
+    const rawFee = type === 'expense' ? Number($('#f-fee').value || 0) : 0;
+    if (!Number.isFinite(rawFee) || rawFee < 0) { alert('手續費不可為負數'); return; }
+    const linked = linkableFlowEvents(type).find(ev => ev.id === $('#f-flow').value);
+    if (linked && currency !== 'TWD') { alert('對應固定項目的帳目請用台幣記'); return; }
     const entry = {
-      id: createEntryId(),
+      id: linked ? linked.id : createEntryId(),
+      ...(linked ? { recurringFlowId: linked.flowId } : {}),
+      ...(rawFee ? { feeCents: Money.toCents(rawFee) } : {}),
       date: $('#f-date').value,
       type,
       category: type === 'income' ? null : $('#f-category').value,
@@ -1613,10 +1653,20 @@ const App = (() => {
       status: type === 'wishlist' ? 'want' : 'realized',
       note: $('#f-note').value
     };
+    // 對應固定項目＝取代同 id 的預測帳目（改成這筆實際入帳），不是另加一筆
+    if (linked) {
+      ledger.entries = ledger.entries.filter(e => e.id !== linked.id);
+      entry.category = type === 'income' ? null : '固定支出';
+      entry.essential = type === 'expense' ? linked.item.essential !== false : null;
+    }
     ledger.entries.push(entry);
     IO.markDirty();
     $('#f-amount').value = '';
+    $('#f-fee').value = '';
+    $('#f-flow').value = '';
     $('#f-note').value = '';
+    // 剛對應過的固定項目不能再選：重建選單
+    if (linked) renderLedgerForm();
     renderLedger();
   };
 
@@ -1663,7 +1713,7 @@ const App = (() => {
         amountCell,
         el('td', { text: e.type === 'expense' ? (e.essential ? '必要' : '非必要') : '—' }),
         el('td', { text: e.type === 'expense' ? (e.reimbursable ? '可報銷' : '—') : '—' }),
-        el('td', { text: e.note || '' }),
+        el('td', { text: [e.note, e.feeCents > 0 ? `含手續費 ${Money.formatMoney(e.feeCents, currency)}` : '', e.recurringFlowId && e.status === 'realized' ? '固定項目實際入帳' : ''].filter(Boolean).join('・') }),
         el('td', {}, [e.status === 'projected' ? el('input', { type: 'number', min: '1', step: '1', class: 'confirm-amount', 'aria-label': '實際金額（元）', value: String(Math.abs(e.amountCents) / 100) }) : null, e.status === 'projected' ? el('button', { class: 'btn small', text: '確認入帳', onclick: (ev) => confirmEntry(e.id, ev.target.parentElement.querySelector('.confirm-amount')?.value) }) : null, el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])
       ]);
     };
@@ -2054,7 +2104,7 @@ const App = (() => {
       const cycle = canCycle ? Money.flowPayCycle(flow) : 1;
       return flowCard(flow, [
         el('span', { class: 'flow-name', text: flow.name || (isSaving ? '固定儲蓄' : '固定支出') }),
-        el('span', { class: 'flow-tag', text: isSaving ? `每月轉存 ${flow.dayOfMonth || 1} 日` : `${rentCycleNames[cycle]}扣款 ${flow.dayOfMonth || 1} 日${cycle > 1 ? `・每次 ${Money.formatTWD((flow.amountCents || 0) * cycle)}` : ''}` }),
+        el('span', { class: 'flow-tag', text: isSaving ? `每月轉存 ${flow.dayOfMonth || 1} 日` : `${rentCycleNames[cycle]}扣款 ${flow.dayOfMonth || 1} 日${cycle > 1 ? `・每次 ${Money.formatTWD((flow.amountCents || 0) * cycle)}` : ''}${Money.flowFeeCents(flow) ? `・手續費 ${Money.formatTWD(Money.flowFeeCents(flow))}` : ''}` }),
         el('span', { class: `flow-amount mono${isSaving ? '' : ' negative'}`, text: flow.active === false ? (flow.repairNote ? '已暫停・待確認' : '未啟用') : `${isSaving ? '' : '－'}${Money.formatTWD(flow.amountCents || 0)}／月` })
       ], [
         el('div', { class: 'toolbar' }, [
@@ -2062,6 +2112,7 @@ const App = (() => {
           el('div', { class: 'field' }, [el('label', { text: '名稱' }), el('input', { value: flow.name || '', disabled: flow.systemManaged ? 'disabled' : undefined, onchange: (ev) => { flow.name = ev.target.value.trim(); saveFlow(); } })]),
           flowTypeSelect(flow),
           numField(isSaving ? '每月儲蓄（元）' : (cycle > 1 ? `每月金額（元，每次繳 ${cycle} 個月）` : '每月金額（元）'), Money.toYuan(flow.amountCents || 0), (v) => { flow.amountCents = Money.toCents(Math.abs(v)); saveFlow(); }),
+          canCycle ? numField('每次手續費（元，另外加收）', Money.toYuan(flow.feeCents || 0), (v) => { flow.feeCents = Money.toCents(Math.abs(v)); saveFlow(); }) : null,
           canCycle ? el('div', { class: 'field' }, [el('label', { text: '繳款方式' }), el('select', { onchange: (ev) => { flow.payCycleMonths = Number(ev.target.value); if (flow.payCycleMonths > 1 && !Validation.isValidMonth(flow.payStartMonth)) flow.payStartMonth = localToday().slice(0, 7); saveFlow(); } }, Money.RENT_CYCLES.map(n => el('option', { value: n, text: `${rentCycleNames[n]}繳`, selected: cycle === n ? 'selected' : undefined })))]) : null,
           canCycle && cycle > 1 ? el('div', { class: 'field' }, [el('label', { text: '首次繳款月份' }), el('input', { type: 'month', value: flow.payStartMonth || '', onchange: (ev) => { if (Validation.isValidMonth(ev.target.value)) { flow.payStartMonth = ev.target.value; saveFlow(); } } })]) : null,
           numField(isSaving ? '轉存日' : '扣款日', flow.dayOfMonth || 1, (v) => { flow.dayOfMonth = Math.min(31, Math.max(1, Math.trunc(v))); saveFlow(); }),
@@ -3162,6 +3213,8 @@ const App = (() => {
     });
     // 只匯出完整工作區，格式與自動保存、綁定檔案同一份（IO.exportWorkspace）；舊的單獨匯出檔仍可匯入
     $('#export-workspace').addEventListener('click', () => IO.exportWorkspace());
+    // 手動保存：結果由 IO 的狀態列顯示（成功時本機與綁定檔案時間、失敗時原因）
+    $('#save-now').addEventListener('click', () => IO.saveNow());
     $('#restore-workspace').addEventListener('click', async () => {
       try {
         const previous = await IO.loadPreviousWorkspace();

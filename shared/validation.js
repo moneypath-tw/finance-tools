@@ -45,6 +45,7 @@ const Validation = (() => {
       if (!['expense', 'income', 'wishlist', 'transfer'].includes(e.type)) errors.push(error(`${p}.type`, 'INVALID_TYPE', '帳目類型不合法'));
       if (e.type === 'transfer' && (!e.fromAccount || !e.toAccount || e.fromAccount === e.toAccount)) errors.push(error(p, 'INVALID_TRANSFER', '轉帳必須指定兩個不同帳戶'));
       if (!finite(e.amountCents) || !integer(e.amountCents)) errors.push(error(`${p}.amountCents`, 'INVALID_MONEY', '金額必須是有限整數分'));
+      if (e.feeCents !== undefined && e.feeCents !== null && (e.type !== 'expense' || !integer(e.feeCents) || e.feeCents < 0)) errors.push(error(`${p}.feeCents`, 'INVALID_FEE', '手續費只能記在支出，且必須是非負整數分'));
       if (!currencies.has(e.currency || 'TWD')) errors.push(error(`${p}.currency`, 'INVALID_CURRENCY', '不支援此幣別'));
       if ((e.currency || 'TWD') !== 'TWD' && (!finite(e.rateToTWD) || e.rateToTWD <= 0)) errors.push(error(`${p}.rateToTWD`, 'INVALID_RATE', '外幣匯率必須大於 0'));
       if (e.floating && (!['expense', 'income'].includes(e.type) || e.recurringFlowId || typeof e.nature !== 'string' || !e.nature.trim() || !e.account || !e.amountCents)) errors.push(error(p, 'INVALID_FLOATING', '浮動收支必須是收入或支出、不能來自固定項目，且要有性質、綁定帳戶與非 0 金額'));
@@ -214,6 +215,7 @@ const Validation = (() => {
       if (typeof f.id !== 'string' || !f.id || ids.has(f.id)) errors.push(error(`${p}.id`, 'INVALID_ID', '固定項目 ID 不可空白或重複')); else ids.add(f.id);
       if (!['income', 'expense', 'saving'].includes(f.type)) errors.push(error(`${p}.type`, 'INVALID_TYPE', '固定項目只能是收入、支出或儲蓄'));
       if (!integer(f.amountCents) || f.amountCents < 0) errors.push(error(`${p}.amountCents`, 'INVALID_MONEY', '固定金額必須是非負整數分'));
+      if (f.feeCents !== undefined && f.feeCents !== null && (f.type !== 'expense' || !integer(f.feeCents) || f.feeCents < 0)) errors.push(error(`${p}.feeCents`, 'INVALID_FEE', '手續費只能記在固定支出，且必須是非負整數分'));
       if (!integer(f.dayOfMonth) || f.dayOfMonth < 1 || f.dayOfMonth > 31) errors.push(error(`${p}.dayOfMonth`, 'INVALID_DAY', '固定日期須介於 1–31 日'));
       if (f.type === 'income') {
         const basis = f.payBasis === undefined ? 'monthly' : f.payBasis;
