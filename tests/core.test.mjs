@@ -1608,6 +1608,32 @@ test('核對：排程帳目確認入帳時改過金額，以實際金額推算�
   assert.equal(proj.total.fixedOutCents, 100000);
 });
 
+test('核對：轉到沒核對的帳戶、一般手記收入、範圍外帳戶的市價變動，都不算進生活花費；對不上帳附原因', () => {
+  const e = (o) => ({ currency: 'TWD', rateToTWD: 1, status: 'realized', ...o });
+  const food = e({ id: 'f', date: '2026-10-11', type: 'expense', account: 'main', amountCents: -50000 });
+  const two = (b) => [{ id: 'a', date: '2026-10-01', balances: { main: 1000000, inv: 500000 } }, { id: 'b', date: '2026-10-31', balances: b }];
+  // 轉 200,000 到 inv，但這次核對只填了 main（inv 沒填）：轉出是資金移動
+  const s1 = [{ id: 'a', date: '2026-10-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-10-31', balances: { main: 750000 } }];
+  const tr = e({ id: 't', date: '2026-10-12', type: 'transfer', fromAccount: 'main', toAccount: 'inv', amountCents: 200000 });
+  assert.equal(Snap.periods(s1, [], [food, tr])[0].total.livingCents, 50000);
+  // 一般手記收入（退款）20,000：加回，不讓生活費變少
+  const s2 = [{ id: 'a', date: '2026-10-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-10-31', balances: { main: 970000 } }];
+  const refund = e({ id: 'i', date: '2026-10-12', type: 'income', account: 'main', amountCents: 20000 });
+  assert.equal(Snap.periods(s2, [], [food, refund])[0].total.livingCents, 50000);
+  // 投資帳戶漲 30,000：給範圍只算 main 時生活費不受影響，原因列出「範圍外帳戶」
+  const [p3] = Snap.periods(two({ main: 950000, inv: 530000 }), [], [food], new Set(['main']));
+  assert.equal(p3.total.livingCents, 50000);
+  assert.ok(p3.total.issues.some(i => i.code === 'outOfScope' && i.accountId === 'inv' && i.cents === 30000));
+  // 沒記到的花費：指出是哪個帳戶、多少；上次有填這次漏填的帳戶也列出
+  const [p4] = Snap.periods([{ id: 'a', date: '2026-10-01', balances: { main: 1000000, card: 100000 } }, { id: 'b', date: '2026-10-31', balances: { main: 900000 } }], [], [food]);
+  assert.ok(p4.total.issues.some(i => i.code === 'missingSpend' && i.accountId === 'main' && i.cents === -50000));
+  assert.ok(p4.total.issues.some(i => i.code === 'skippedAccount' && i.accountId === 'card'));
+  // 每個原因都有白話說明；沒對應的 code 不顯示
+  const fmt = (c) => String(c);
+  p4.total.issues.forEach(i => assert.ok(Snap.explainIssue(i, fmt, id => id).text));
+  assert.equal(Snap.explainIssue({ code: 'x' }, fmt, id => id), null);
+});
+
 test('轉入後展望：說明用途、離目標還差多少、再幾個月達成；轉帳指示與分配狀態同一句', () => {
   const P = api.Planning;
   const o = (extra) => P.transferOutlook({ label: '緊急預備金', targetCents: 6000000, monthlyCents: 500000, ...extra });
@@ -1973,9 +1999,10 @@ test('單一權威審核：首頁存款分佈只讀 Planning.moneyMap，生活�
   assert.ok(/Planning\.moneyMap\(/.test(src));
   assert.ok(!/home-money-map[\s\S]{0,200}getAccountBalances/.test(src), '分佈畫面不可另讀餘額');
   assert.equal((src.match(/livingCents\s*=\s*[^;]*outflowCents/g) || []).length, 0, '生活費殘差公式只能在 snapshots.js');
+  assert.equal((src.match(/Snapshots\.periods\(/g) || []).length, 1, '核對各期只經 reconcilePeriods 一處呼叫（帶生活花費帳戶範圍）');
   const snap = fs.readFileSync(path.join(root, 'shared/snapshots.js'), 'utf8');
-  assert.ok(/total\.livingCents = total\.outflowCents - total\.fixedOutCents/.test(snap), '殘差公式：生活費＝總流出－固定支出');
-  assert.ok(/livingCents \+= floatingInCents - floatingOutCents/.test(snap), '殘差公式：再加浮動收入、減浮動支出');
+  assert.ok(/total\.livingCents = counted\.reduce\(\(s, x\) => s \+ x\.outflowCents - x\.fixedOutCents/.test(snap), '殘差公式：生活費＝總流出－固定支出');
+  assert.ok(/livingCents \+= floatingInCents - floatingOutCents/.test(snap), '殘差公式：再加浮動收入、減浮動支出（另加一般手記收入、扣資金移動）');
   assert.ok(!/usable = [^;]*livingCents >= 0/.test(snap), '不可只留正期（倖存者偏差）');
 });
 
