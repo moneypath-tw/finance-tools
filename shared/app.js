@@ -672,24 +672,19 @@ const App = (() => {
     ensureAccountProfiles();
     const currentYm = Money.ym(now);
     const summary = recurringSummary();
-    const nextMonth = (ym) => {
-      const [y, m] = ym.split('-').map(Number);
-      return Money.ym(new Date(y, m, 1));
-    };
-    const marker = config.recurringProjectionThroughMonth;
-    // 過去月份只補一次；本月每次都重算，固定項目月中改動（新增、改金額、加補助）才會反映到本月預測
-    const resumeYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(marker || '') ? nextMonth(marker) : currentYm;
-    const startYm = resumeYm < currentYm ? resumeYm : currentYm;
+    // 過去月份只補一次（最多回補 maxBackfillMonths 個月）；本月每次都重算，固定項目月中改動才會反映到本月預測
+    const startYm = Money.backfillStartYm(config.recurringProjectionThroughMonth, currentYm, PLANNING_RULES.maxBackfillMonths);
     let changed = false;
     // 本月仍適用的預測帳目；其餘本月預測（項目已停用、刪除、取消連動或改成非繳款月）在迴圈後移除
     const keepThisMonth = new Set();
     // 排程（哪天、多少）只來自 Money.flowEvents：與本期應扣、帳戶核對、帳戶最低餘額同一份
+    const byId = new Map(ledger.entries.map(e => [e.id, e]));
     const upsert = (entryData) => {
       keepThisMonth.add(entryData.id);
-      const existing = ledger.entries.find(e => e.id === entryData.id);
+      const existing = byId.get(entryData.id);
       if (existing?.status === 'realized') return;
       if (existing) Object.assign(existing, entryData);
-      else ledger.entries.push(entryData);
+      else { ledger.entries.push(entryData); byId.set(entryData.id, entryData); }
       changed = true;
     };
     for (const ev of Money.flowEvents(summary.items, `${startYm}-01`, Money.ymd(now))) {

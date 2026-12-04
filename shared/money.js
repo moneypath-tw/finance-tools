@@ -364,6 +364,16 @@ const Money = (() => {
     const diff = ymIndex(+m[1], +m[2]) - ymIndex(+s[1], +s[2]);
     return diff >= 0 && diff % cycle === 0 ? monthlyCents * cycle + flowFeeCents(flow) : 0;
   };
+  // 固定項目預測帳目的補算起點（YYYY-MM）：標記無效就只算本月；標記太舊（存檔異常、裝置時間曾錯）最多回補 maxMonths 個月
+  const backfillStartYm = (marker, currentYm, maxMonths) => {
+    const cur = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(currentYm || '');
+    if (!cur) return currentYm;
+    const curIndex = ymIndex(+cur[1], +cur[2]);
+    const mk = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(marker || '');
+    const resumeIndex = mk ? ymIndex(+mk[1], +mk[2]) + 1 : curIndex;
+    const index = Math.max(Math.min(resumeIndex, curIndex), curIndex - Math.max(0, maxMonths));
+    return `${String(Math.floor(index / 12)).padStart(4, '0')}-${String(index % 12 + 1).padStart(2, '0')}`;
+  };
   // 固定項目（calcRecurringMonthly 的 items）在某月實際的現金流金額：租屋按繳租月、非月繳按繳款月、其餘每月
   const flowDueCents = (item, ym) => {
     if (item.type === 'income') return item.netCents || 0;
@@ -964,6 +974,6 @@ const Money = (() => {
   const SALARY_GROWTH_WARN_RATE = 0.08;
   return {
     SALARY_GROWTH_WARN_RATE, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, groupSum, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
-    getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
+    backfillStartYm, getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
   };
 })();
