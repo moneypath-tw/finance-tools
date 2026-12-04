@@ -15,7 +15,8 @@ const PLANNING_RULES = {
   habitCycles: 6, // 存花習慣看最近幾個完整發薪週期
   habitIncrease: { minCents: 50000, ratio: 0.2 }, // 分類比平常多花至少 500 元且多 20% 才提醒，免得小波動一直跳
   defaultMaxWeeklyWorkHours: 40, // 工時上限預設＝勞基法每週正常工時（REFERENCE_DATA.twLaborStandards），使用者可改
-  defaultMonthlyWorkHours: 160 // 月薪換算時薪、缺月工時時的預設
+  defaultMonthlyWorkHours: 160, // 月薪換算時薪、缺月工時時的預設
+  maxBackfillMonths: 24 // 固定項目開啟時最多補算幾個過去月份；防存檔標記異常或裝置時間錯誤時一次產生數萬筆帳目
 };
 
 const DEFAULT_CONFIG = {
