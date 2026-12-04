@@ -487,6 +487,8 @@ const App = (() => {
     const { cycle } = currentPayCycle(new Date(), recurring);
     return Planning.accountFloors({ items: recurring.items, todayYmd: cycle.today, payday: cycle.payday, bufferMonths: config.dashboard.fixedBufferMonths });
   };
+  // 帳戶核對各期推算的唯一入口：生活花費只算「計入生活花費的帳戶」（投資、緊急預備金的市價與利息不混進生活費）
+  const reconcilePeriods = (recurring = recurringSummary()) => Snapshots.periods(ledger.snapshots, recurring.items, ledger.entries, livingSpendAccountIds(recurring).ids);
   // 實際生活費的唯一來源（首頁、預算頁都讀這裡）：帳戶核對之間的殘差按天數分攤（Snapshots.livingActual），
   // 不用逐筆明細加總（只記特別花費的人，明細加總不是生活費）。核對不足時 source 為 null，不建議預算
   const livingEstimate = (recurring, spendIds, payday, health = null) => {
@@ -494,7 +496,7 @@ const App = (() => {
     // 近 93 天同一筆固定收支記了兩次（排程帳目已確認＋另外手記）：帳戶餘額會少算，首頁提醒刪掉一筆
     const duplicates = Planning.fixedEntryMatch({ entries: ledger.entries, items: recurring.items, from: Money.ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 93)), to: Money.ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)) }).duplicates;
     // entries 讓推算扣掉浮動收支（接案入帳不會把花費算少、大筆偶發支出不會把花費算多）
-    const periodList = Snapshots.periods(ledger.snapshots, recurring.items, ledger.entries);
+    const periodList = reconcilePeriods(recurring);
     const actual = Snapshots.livingActual(periodList, { payday, today: now });
     const roundUp = (cents) => Math.ceil(cents / 10000) * 10000;
     const md = (ymd) => ymd.slice(5).replace('-', '/');
@@ -1308,7 +1310,7 @@ const App = (() => {
     const livingValue = el('strong', { class: 'mono', text: Money.formatTWD(expenses.livingCents) });
     const setLivingBudget = (cents) => { q.monthlyOtherExpenseCents = Math.max(0, cents - livingFloor); IO.markDirty(); renderHealth(); };
     // 數據對帳：同一件事的兩種算法對不上才顯示（Planning.crossChecks），平常一個字都不佔
-    const failedChecks = Planning.crossChecks({ health: savingsHealth, periods: Snapshots.periods(ledger.snapshots, recurring.items, ledger.entries) }).filter(c => !c.ok);
+    const failedChecks = Planning.crossChecks({ health: savingsHealth, periods: reconcilePeriods(recurring) }).filter(c => !c.ok);
     const suggestedLiving = living.suggestedCents === null ? null : Math.max(livingFloor, living.suggestedCents);
     const em = verdict.emergency;
     // 扣款帳戶不夠：只剩一行「哪個帳戶、缺多少、用在什麼」，逐帳戶表格留在編輯模式
@@ -2213,7 +2215,7 @@ const App = (() => {
 
     // 必須傳算好的固定項目（recurringSummary().items）：原始設定沒有換算後的金額，固定支出會被算成 0
     // 傳 ledger.entries 才會自動對帳（total.unrecordedCents：餘額變化與排程＋手記帳目的差額）
-    const periods = Snapshots.periods(ledger.snapshots, recurringSummary().items, ledger.entries);
+    const periods = reconcilePeriods();
     if (!periods.length) {
       box.append(el('p', { class: 'notice', text: '再核對一次之後，就能看到這段期間用掉多少。' }));
     } else {
@@ -2251,9 +2253,15 @@ const App = (() => {
           '用掉＝期初＋計畫存入（固定出入帳）−期末，是推算值，不是逐筆明細。',
           '互轉沒有記錄時，個別帳戶會一邊多花、一邊多存，全部加總不受影響。',
           '利息、退款、計畫外收入會讓數字變成「多出」。',
-          '第一次核對的新帳戶，期初以 0 計。',
-          '這次或上次沒填的帳戶不計入。'
+          '第一次核對的新帳戶期初以 0 計；這次或上次沒填的帳戶不計入。',
+          '生活花費只算計入的帳戶；轉帳、退款、獎金不算花費。原因見下方。'
         ]),
+        (() => {
+          const rows = (t.issues || []).map(i => Snapshots.explainIssue(i, Money.formatTWD, nameOf)).filter(Boolean);
+          return el('div', { class: 'summary-block' }, [el('h3', { text: '為什麼對不上帳' }),
+            rows.length ? el('ul', {}, rows.map(r => el('li', {}, [el('strong', { text: r.text }), el('br'), el('small', { text: r.fix })])))
+              : el('p', { class: 'notice', text: '這一期每個帳戶都對得上帳目，沒有發現缺漏。' })]);
+        })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（互轉未記錄時僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, ['帳戶', '期初', '計畫存入', '期末', '推算用掉'].map(h => el('th', { text: h })))]),
           el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: a.isNew ? `${nameOf(a.id)}（新帳戶，期初以 0 計）` : nameOf(a.id) }),

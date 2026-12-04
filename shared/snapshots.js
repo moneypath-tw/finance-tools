@@ -58,7 +58,7 @@ const Snapshots = (() => {
   // 給 entries 時自動對帳：total.unrecordedCents＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
   //   只算兩次都有填的帳戶；手記的固定收支已由 Planning.fixedEntryMatch 配對排除，不重複扣。負數＝有花費沒記到
   //   另給 total.floatingInCents／floatingOutCents（浮動收支），livingCents 會扣掉浮動收支的影響
-  const periods = (snapshots, flows, entries = null) => {
+  const periods = (snapshots, flows, entries = null, scopeIds = null) => {
     const sorted = [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
     const result = [];
     const seen = new Set();
@@ -79,29 +79,51 @@ const Snapshots = (() => {
       const sum = (key) => accounts.reduce((s, x) => s + x[key], 0);
       const total = { startCents: sum('startCents'), endCents: sum('endCents'), changeCents: sum('changeCents'),
                       inCents: sum('inCents'), fixedOutCents: sum('fixedOutCents'), outflowCents: sum('outflowCents') };
-      total.livingCents = total.outflowCents - total.fixedOutCents;
+      // scopeIds（可省略）：只有這些帳戶算「生活花費」；其他帳戶（例如投資、緊急預備金）的市價與利息變動不混進生活費，
+      //   和它們之間的手記轉帳視為資金移動。沒給＝所有有填餘額的帳戶
+      const counted = accounts.filter(x => !scopeIds || scopeIds.has(x.id));
+      total.livingCents = counted.reduce((s, x) => s + x.outflowCents - x.fixedOutCents, 0);
+      const issues = [];
       if (entries) {
         const old = new Set(accounts.filter(x => !x.isNew).map(x => x.id));
         const nextDay = (ymd) => Money.ymd(new Date(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + 1));
         const { matched } = Planning.fixedEntryMatch({ entries, items: flows, from: nextDay(a.date), to: nextDay(b.date) });
-        let net = 0;
-        for (const x of accounts) if (!x.isNew) net += x.changeCents - x.inCents + x.fixedOutCents;
+        const resid = new Map(accounts.filter(x => !x.isNew).map(x => [x.id, x.changeCents - x.inCents + x.fixedOutCents]));
         // Floating cash flows explain part of the balance change: income would hide spending and a one-off
         // expense would inflate it, so livingCents excludes them (same account set as livingCents)
-        const all = new Set(accounts.map(x => x.id));
-        let floatingInCents = 0, floatingOutCents = 0;
+        const all = new Set(counted.map(x => x.id));
+        let floatingInCents = 0, floatingOutCents = 0, manualInCents = 0, transferOutCents = 0, noRate = 0;
         for (const e of entries) {
           if (e.status === 'projected' || e.recurringFlowId || matched.has(e.id) || !(e.date > a.date && e.date <= b.date)) continue;
+          if (e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
           for (const [id, cents] of Money.entryDeltas(e)) {
-            if (old.has(id)) net -= cents;
-            if (e.floating && all.has(id)) { if (cents > 0) floatingInCents += cents; else floatingOutCents -= cents; }
+            if (resid.has(id)) resid.set(id, resid.get(id) - cents);
+            if (!all.has(id)) continue;
+            if (e.floating) { if (cents > 0) floatingInCents += cents; else floatingOutCents -= cents; }
+            // 一般手記收入（退款、獎金…）讓餘額變多，不是生活花費變少，加回去
+            else if (e.type === 'income') manualInCents += cents;
+            // 轉到／來自沒納入推算的帳戶＝資金移動，不是花費
+            else if (e.type === 'transfer' && !all.has(e.fromAccount === id ? e.toAccount : e.fromAccount)) transferOutCents -= cents;
           }
         }
-        total.unrecordedCents = net;
+        for (const x of accounts) x.unrecordedCents = resid.has(x.id) ? resid.get(x.id) : null;
+        total.unrecordedCents = [...resid.values()].reduce((s, v) => s + v, 0);
         total.floatingInCents = floatingInCents;
         total.floatingOutCents = floatingOutCents;
-        total.livingCents += floatingInCents - floatingOutCents;
+        total.manualInCents = manualInCents;
+        total.transferOutCents = transferOutCents;
+        total.livingCents += floatingInCents - floatingOutCents + manualInCents - transferOutCents;
+        // 為什麼對不上：只列程式查得到的原因，每項附帳戶與金額，畫面逐項顯示
+        for (const x of accounts) {
+          if (x.unrecordedCents) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
+          if (x.isNew) issues.push({ code: 'newAccount', accountId: x.id, cents: x.endCents });
+        }
+        const seenNow = new Set(accounts.map(x => x.id));
+        for (const id of Object.keys(a.balances || {})) if (Number.isInteger(a.balances[id]) && !seenNow.has(id)) issues.push({ code: 'skippedAccount', accountId: id, cents: a.balances[id] });
+        if (noRate) issues.push({ code: 'noRate', count: noRate });
+        if (scopeIds) for (const x of accounts) if (!scopeIds.has(x.id) && x.unrecordedCents) issues.push({ code: 'outOfScope', accountId: x.id, cents: x.unrecordedCents });
       }
+      total.issues = issues;
       total.outflowPer30Cents = days > 0 ? Math.round(total.outflowCents * 30 / days) : null;
       result.push({ from: a.date, to: b.date, days, note: b.note || '', accounts, total });
     }
@@ -202,5 +224,20 @@ const Snapshots = (() => {
     });
   };
 
-  return { occurrences, planned, periods, validate, livingActual, rollingAverage, assetSeries };
+  // 「為什麼對不上」的白話說明與下一步（periods 的 total.issues 逐項轉成一行；畫面與測試共用，不在別處另寫）
+  //   fmt＝金額格式化、nameOf＝帳戶名稱；回傳 { text, fix }，沒有對應說明的 code 回 null
+  const explainIssue = (i, fmt, nameOf) => {
+    const n = nameOf(i.accountId), abs = fmt(Math.abs(i.cents || 0));
+    switch (i.code) {
+      case 'missingSpend': return { text: `${n} 少了 ${abs} 沒有對應帳目`, fix: '可能有花費沒記、轉到別的帳戶沒記、或餘額填錯；到帳本補記，或補一筆轉帳' };
+      case 'missingIncome': return { text: `${n} 多了 ${abs} 沒有對應帳目`, fix: '可能有收入／退款／利息沒記、別的帳戶轉入沒記；投資帳戶多半是市價漲跌，可不處理' };
+      case 'newAccount': return { text: `${n} 是第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '若這筆錢本來就有、不是轉入，生活費會被少算；請記一筆轉入，或下次核對再看' };
+      case 'skippedAccount': return { text: `${n} 上次有填、這次沒填（上次 ${fmt(i.cents)}）`, fix: '這次沒填餘額，該帳戶的進出沒算進去；補填餘額' };
+      case 'noRate': return { text: `有 ${i.count} 筆外幣帳目缺匯率，推算時被略過`, fix: '到帳本補上「當下匯率」' };
+      case 'outOfScope': return { text: `${n} 變動 ${fmt(i.cents)}，這個帳戶不計入生活花費`, fix: '不影響生活費；要計入就到首頁「計入生活花費的帳戶」勾選' };
+      default: return null;
+    }
+  };
+
+  return { occurrences, planned, periods, validate, livingActual, rollingAverage, assetSeries, explainIssue };
 })();
