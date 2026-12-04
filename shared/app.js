@@ -3307,10 +3307,18 @@ const App = (() => {
     const restored = !!saved && restoreWorkspace(saved);
     if (saved && !restored) {
       // 不能靜默改用預設值：下一次自動保存就會覆寫使用者原本的資料
-      const rejectedKey = 'finance-tools.workspace.rejected';
-      try { localStorage.setItem(rejectedKey, JSON.stringify(saved)); } catch {}
+      // 每次失敗另存一份（帶時間），不蓋掉前一次；只留最近 3 份。存不進去（配額滿）要照實說，不能說已另存
+      const rejectedPrefix = 'finance-tools.workspace.rejected';
+      const rejectedKey = `${rejectedPrefix}.${Date.now()}`;
+      let backedUp = true;
+      try {
+        localStorage.setItem(rejectedKey, JSON.stringify(saved));
+        const old = Object.keys(localStorage).filter(k => k.startsWith(`${rejectedPrefix}.`)).sort();
+        old.slice(0, Math.max(0, old.length - 3)).forEach(k => localStorage.removeItem(k));
+      } catch { backedUp = false; }
       const detail = lastRestoreErrors.slice(0, 5).map(e => `${e.path} ${e.message}`).join('\n');
-      if (confirm(`驗證失敗，暫用預設值：\n${detail}\n\n原始資料已另存（${rejectedKey}）。下載備份？`)) IO.exportJson(saved, 'finance_tools_workspace_rejected');
+      const saveNote = backedUp ? `原始資料已另存（${rejectedKey}）。` : '瀏覽器空間不足，原始資料沒有另存；請務必下載備份。';
+      if (confirm(`驗證失敗，暫用預設值：\n${detail}\n\n${saveNote}下載備份？`)) IO.exportJson(saved, 'finance_tools_workspace_rejected');
     }
     syncCurrentAgeFromBirthYear();
     IO.initializeFileBinding({ sync: restored }).then(() => renderPersonalSettings());
