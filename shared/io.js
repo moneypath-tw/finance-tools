@@ -265,6 +265,11 @@ const IO = (() => {
           reject(new Error('檔案不是有效的 JSON 格式，未覆蓋現有資料。請確認檔案內容完整。'));
           return;
         }
+        // JSON 的 null、數字、字串、陣列沒有欄位可讀；不擋的話下面會丟錯，Promise 永遠不結束，畫面卡在匯入中
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new Error('檔案內容不是錢路的資料格式（最外層必須是物件），未覆蓋現有資料。'));
+          return;
+        }
         if (expectedSchemaVersion !== undefined && parsed.schemaVersion !== undefined
             && parsed.schemaVersion > expectedSchemaVersion) {
           reject(new Error(

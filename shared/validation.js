@@ -7,12 +7,15 @@ const Validation = (() => {
   const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
   const currencies = new Set(['TWD', 'EUR', 'JPY', 'USD']);
 
+  // 年份範圍：打錯年份（0026、2206）要擋下；new Date 對 0–99 年會當成 1900+，範圍外的日期也會讓固定項目排程算出錯的月份
+  const MIN_YEAR = 1990, MAX_YEAR = 2100;
+  const yearInRange = (value) => { const y = Number(value.slice(0, 4)); return y >= MIN_YEAR && y <= MAX_YEAR; };
   const isValidDate = (value) => {
-    if (typeof value !== 'string' || !datePattern.test(value)) return false;
+    if (typeof value !== 'string' || !datePattern.test(value) || !yearInRange(value)) return false;
     const d = new Date(`${value}T00:00:00Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
   };
-  const isValidMonth = (value) => typeof value === 'string' && monthPattern.test(value);
+  const isValidMonth = (value) => typeof value === 'string' && monthPattern.test(value) && yearInRange(value);
 
   const validRate = (r) => finite(r) && r > -1 && r <= 0.20;
   const validateQuickPlan = (p) => {
