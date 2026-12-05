@@ -13,6 +13,8 @@
 
 const Snapshots = (() => {
   const DAY = 86400000;
+  // 對不上的金額不到 1 元（100 分）是外幣換算的進位尾差：新台幣沒有比元更小的單位，不當成漏記、也不拿去配推算轉帳
+  const snapNoise = (cents) => (Math.abs(cents) < 100 ? 0 : cents);
   const dateValue = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
 
   // 期間 (from, to] 內有幾次「每月第 day 日」：月底較短時算在當月最後一天
@@ -41,15 +43,26 @@ const Snapshots = (() => {
       out[id] = out[id] || { inCents: 0, fixedOutCents: 0 };
       out[id][key] += cents;
     };
-    const confirmed = new Map();
-    for (const e of entries || []) if (e.recurringFlowId && e.status === 'realized') confirmed.set(e.id, e);
+    // 已確認入帳的排程帳目以「實際」為準：日期、帳戶、金額都可能被使用者改過，事後也可能停用或刪掉原固定項目，
+    // 所以直接依帳目本身計入、不看排程事件；只有金額無法換算（缺匯率）或為 0 時才退回排程金額。
+    const actuals = [];
+    for (const e of entries || []) {
+      if (!e.recurringFlowId || e.status !== 'realized' || !e.account || (e.type !== 'expense' && e.type !== 'income')) continue;
+      const cents = Money.entryTWDCents(e);
+      if (Number.isInteger(cents) && cents !== 0) actuals.push({ e, cents });
+    }
+    const actualIds = new Set(actuals.map(x => x.e.id));
     const dayAfter = Money.ymd(new Date(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10) + 1));
     for (const ev of Money.flowEvents(items, dayAfter, to)) {
-      const actual = confirmed.has(ev.id) ? Money.entryTWDCents(confirmed.get(ev.id)) : null;
-      const cents = actual === null || actual === 0 ? ev.cents : Math.abs(actual);
-      if (ev.type === 'income') add(ev.accountId, 'inCents', cents);
-      else if (ev.type === 'saving') { add(ev.accountId, 'inCents', cents); add(ev.fromAccountId, 'inCents', -cents); }
-      else if (ev.type === 'expense') add(ev.accountId, 'fixedOutCents', cents);
+      if (actualIds.has(ev.id)) continue;
+      if (ev.type === 'income') add(ev.accountId, 'inCents', ev.cents);
+      else if (ev.type === 'saving') { add(ev.accountId, 'inCents', ev.cents); add(ev.fromAccountId, 'inCents', -ev.cents); }
+      else if (ev.type === 'expense') add(ev.accountId, 'fixedOutCents', ev.cents);
+    }
+    for (const { e, cents } of actuals) {
+      if (!(e.date > from && e.date <= to)) continue;
+      if (e.type === 'income') add(e.account, 'inCents', Math.abs(cents));
+      else add(e.account, 'fixedOutCents', Math.abs(cents));
     }
     return out;
   };
@@ -146,12 +159,12 @@ const Snapshots = (() => {
           }
         }
         for (const x of accounts) {
-          x.unrecordedCents = resid.has(x.id) ? resid.get(x.id) : null;
+          x.unrecordedCents = resid.has(x.id) ? snapNoise(resid.get(x.id)) : null;
           // 已記帳的轉帳（含自動推算的）讓餘額變動，不是花費：各帳戶「推算用掉」要把它扣回去（加總不受影響）
           x.transferCents = transferNet.get(x.id) || 0;
           x.spentCents = x.outflowCents + x.transferCents;
         }
-        total.unrecordedCents = [...resid.values()].reduce((s, v) => s + v, 0);
+        total.unrecordedCents = [...resid.values()].reduce((s, v) => s + snapNoise(v), 0);
         total.floatingInCents = floatingInCents;
         total.floatingOutCents = floatingOutCents;
         total.manualInCents = manualInCents;
