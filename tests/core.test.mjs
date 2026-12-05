@@ -673,6 +673,29 @@ test('核對：推算流出 = 期初 + 應存入 − 期末；互轉不記錄時
   assert.equal(Snap.periods(moved, flows)[0].total.outflowCents, p.total.outflowCents);
 });
 
+test('核對：固定支出沒手記也由排程計入；手記同金額只算一次；沒填帳戶的固定支出不得被丟掉', () => {
+  const flows = [{ type: 'expense', accountId: 'main', grossCents: 800000, dayOfMonth: 5 }];
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-02-01', balances: { main: 200000 } }];
+  const none = Snap.periods(snaps, flows, [])[0].total;
+  assert.equal(none.fixedOutCents, 800000, '沒手記：排程照算');
+  assert.equal(none.unrecordedCents, 0);
+  const manual = [{ id: 'm1', date: '2026-01-05', type: 'expense', account: 'main', amountCents: -800000, currency: 'TWD', rateToTWD: 1, status: 'posted' }];
+  const both = Snap.periods(snaps, flows, manual)[0].total;
+  assert.equal(both.fixedOutCents, 800000, '有手記同金額：不重複');
+  assert.equal(both.livingCents, 0);
+  assert.equal(both.unrecordedCents, 0);
+  const noAcct = Snap.periods(snaps, [{ type: 'expense', grossCents: 800000, dayOfMonth: 5 }], [])[0].total;
+  assert.equal(noAcct.fixedOutCents, 800000, '沒指定帳戶也要計入固定支出');
+  assert.equal(noAcct.livingCents, 0, '並從生活花費扣掉，不重複算');
+  const codes = (flows2, snaps2) => Snap.periods(snaps2, flows2, [])[0].total.issues.map(i => i.code);
+  assert.ok(codes([{ type: 'expense', grossCents: 800000, dayOfMonth: 5 }], snaps).includes('unassignedFixed'), '沒指定帳戶的固定支出要提示');
+  assert.ok(codes([{ type: 'income', netCents: 500000, dayOfMonth: 5 }], snaps).includes('unassignedIncome'), '沒指定帳戶的收入要提示');
+  const offSnap = [{ id: 'a', date: '2026-01-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-02-01', balances: { main: 200000 } }];
+  const fn = Snap.periods(offSnap, [{ type: 'expense', accountId: 'card', grossCents: 300000, dayOfMonth: 5 }], [])[0].total.issues.find(i => i.code === 'fixedNotCounted');
+  assert.equal(fn.accountId, 'card', '固定支出掛在沒填餘額的帳戶要提示');
+  assert.equal(Snap.explainIssue({ code: 'unassignedFixed', cents: -1 }, String, id => id).who, '—');
+});
+
 test('核對：最新期間在前，負值代表多出，每 30 天換算', () => {
   const snaps = [
     { id: 'a', date: '2026-01-01', balances: { x: 0 } },
@@ -1632,6 +1655,8 @@ test('核對：轉到沒核對的帳戶、一般手記收入、範圍外帳戶�
   const fmt = (c) => String(c);
   p4.total.issues.forEach(i => assert.ok(Snap.explainIssue(i, fmt, id => id).text));
   assert.equal(Snap.explainIssue({ code: 'x' }, fmt, id => id), null);
+  const rowCols = Snap.explainIssue({ code: 'inferredTransfer', fromAccountId: 'A', toAccountId: 'B', cents: -500 }, String, id => id);
+  assert.deepEqual([rowCols.label, rowCols.who, rowCols.amt], ['互轉', 'A → B', '500'], '表格欄位：狀況／帳戶／金額');
 });
 
 test('核對：兩帳戶餘額一減一增剛好相同＝推算出沒記的轉帳，不報漏記、不算生活花費', () => {
