@@ -40,7 +40,7 @@ const Snapshots = (() => {
   const planned = (items, from, to, entries = null) => {
     const out = {};
     const add = (id, key, cents) => {
-      if (!id) return; // 收入／儲蓄沒帳戶無從入帳，仍略過
+      if (!id) return; // 轉出方沒帳戶的儲蓄無從扣款，略過
       out[id] = out[id] || { inCents: 0, fixedOutCents: 0 };
       out[id][key] += cents;
     };
@@ -56,8 +56,9 @@ const Snapshots = (() => {
     const dayAfter = Money.ymd(new Date(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10) + 1));
     for (const ev of Money.flowEvents(items, dayAfter, to)) {
       if (actualIds.has(ev.id)) continue;
-      if (ev.type === 'income') add(ev.accountId, 'inCents', ev.cents);
-      else if (ev.type === 'saving') { add(ev.accountId, 'inCents', ev.cents); add(ev.fromAccountId, 'inCents', -ev.cents); }
+      // 沒指定帳戶的收入／儲蓄入帳記在 UNASSIGNED：不進任何帳戶的推算，但會在「為什麼對不上帳」提示
+      if (ev.type === 'income') add(ev.accountId || UNASSIGNED, 'inCents', ev.cents);
+      else if (ev.type === 'saving') { add(ev.accountId || UNASSIGNED, 'inCents', ev.cents); add(ev.fromAccountId, 'inCents', -ev.cents); }
       else if (ev.type === 'expense') add(ev.accountId || UNASSIGNED, 'fixedOutCents', ev.cents); // 沒指定帳戶也要算進固定支出
     }
     for (const { e, cents } of actuals) {
@@ -193,6 +194,10 @@ const Snapshots = (() => {
           if (x.isNew) issues.push({ code: 'newAccount', accountId: x.id, cents: x.endCents });
         }
         const seenNow = new Set(accounts.map(x => x.id));
+        // 固定項目沒掛帳戶、或掛在這次沒有餘額的帳戶：金額不在任何帳戶的推算裡，要讓使用者看到而不是靜默略過
+        if (plan[UNASSIGNED]?.fixedOutCents) issues.push({ code: 'unassignedFixed', cents: -plan[UNASSIGNED].fixedOutCents });
+        if (plan[UNASSIGNED]?.inCents) issues.push({ code: 'unassignedIncome', cents: plan[UNASSIGNED].inCents });
+        for (const id of Object.keys(plan)) if (id !== UNASSIGNED && plan[id].fixedOutCents && !seenNow.has(id)) issues.push({ code: 'fixedNotCounted', accountId: id, cents: -plan[id].fixedOutCents });
         for (const id of Object.keys(a.balances || {})) if (Number.isInteger(a.balances[id]) && !seenNow.has(id)) issues.push({ code: 'skippedAccount', accountId: id, cents: a.balances[id] });
         if (noRate) issues.push({ code: 'noRate', count: noRate });
         if (scopeIds) for (const x of accounts) if (!scopeIds.has(x.id) && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: 'outOfScope', accountId: x.id, cents: x.unrecordedCents });
@@ -328,13 +333,13 @@ const Snapshots = (() => {
 
   // 「為什麼對不上」的白話說明與下一步（periods 的 total.issues 逐項轉成一行；畫面與測試共用，不在別處另寫）
   //   fmt＝金額格式化、nameOf＝帳戶名稱；回傳 { text, fix }，沒有對應說明的 code 回 null
-  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', newAccount: '新帳戶', skippedAccount: '沒填', noRate: '缺匯率', outOfScope: '不計入' };
+  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', newAccount: '新帳戶', skippedAccount: '沒填', noRate: '缺匯率', unassignedFixed: '沒指定帳戶', unassignedIncome: '沒指定帳戶', fixedNotCounted: '沒算到', outOfScope: '不計入' };
   // 表格用的欄位（狀況／帳戶／金額）與說明文字同一來源，不在畫面另寫
   const explainIssue = (i, fmt, nameOf) => {
     const r = explainRaw(i, fmt, nameOf);
     if (!r) return null;
     const pair = i.code === 'inferredTransfer';
-    return { ...r, label: ISSUE_LABEL[i.code], who: pair ? `${nameOf(i.fromAccountId)} → ${nameOf(i.toAccountId)}` : (i.code === 'noRate' ? '—' : nameOf(i.accountId)),
+    return { ...r, label: ISSUE_LABEL[i.code], who: pair ? `${nameOf(i.fromAccountId)} → ${nameOf(i.toAccountId)}` : (i.accountId === undefined ? '—' : nameOf(i.accountId)),
       amt: i.code === 'noRate' ? `${i.count} 筆` : fmt(Math.abs(i.cents || 0)) };
   };
   const explainRaw = (i, fmt, nameOf) => {
@@ -348,6 +353,9 @@ const Snapshots = (() => {
         : { mark: '⇄', text: `${nameOf(i.fromAccountId)} 可能轉了 ${abs} 到 ${nameOf(i.toAccountId)}`, fix: '再儲存一次核對就會自動補記' };
       case 'newAccount': return { mark: '＋', text: `${n} 第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '錢本來就有的話，到「核對」填期初餘額' };
       case 'skippedAccount': return { mark: '？', text: `${n} 這次沒填餘額（上次 ${fmt(i.cents)}）`, fix: '補填餘額，否則進出沒算進去' };
+      case 'unassignedFixed': return { mark: '？', text: `有 ${abs} 的固定支出沒指定帳戶`, fix: '已計入固定支出並從生活花費扣掉；到固定項目指定帳戶，各帳戶推算才準' };
+      case 'unassignedIncome': return { mark: '？', text: `有 ${abs} 的收入或儲蓄入帳沒指定帳戶`, fix: '沒算進任何帳戶，可能讓某帳戶看起來多出；到固定項目指定帳戶' };
+      case 'fixedNotCounted': return { mark: '？', text: `${n} 的固定支出 ${abs} 沒算到（這次沒填它的餘額）`, fix: '補填這個帳戶的餘額，固定支出與生活花費才完整' };
       case 'noRate': return { mark: '？', text: `${i.count} 筆外幣帳目缺匯率，已略過`, fix: '到帳本補「當下匯率」' };
       case 'outOfScope': return { mark: '—', text: `${n} 變動 ${fmt(i.cents)}，不計入生活花費`, fix: '不影響生活費；要計入就到首頁勾選該帳戶' };
       default: return null;

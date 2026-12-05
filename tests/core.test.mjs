@@ -687,6 +687,13 @@ test('核對：固定支出沒手記也由排程計入；手記同金額只算�
   const noAcct = Snap.periods(snaps, [{ type: 'expense', grossCents: 800000, dayOfMonth: 5 }], [])[0].total;
   assert.equal(noAcct.fixedOutCents, 800000, '沒指定帳戶也要計入固定支出');
   assert.equal(noAcct.livingCents, 0, '並從生活花費扣掉，不重複算');
+  const codes = (flows2, snaps2) => Snap.periods(snaps2, flows2, [])[0].total.issues.map(i => i.code);
+  assert.ok(codes([{ type: 'expense', grossCents: 800000, dayOfMonth: 5 }], snaps).includes('unassignedFixed'), '沒指定帳戶的固定支出要提示');
+  assert.ok(codes([{ type: 'income', netCents: 500000, dayOfMonth: 5 }], snaps).includes('unassignedIncome'), '沒指定帳戶的收入要提示');
+  const offSnap = [{ id: 'a', date: '2026-01-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-02-01', balances: { main: 200000 } }];
+  const fn = Snap.periods(offSnap, [{ type: 'expense', accountId: 'card', grossCents: 300000, dayOfMonth: 5 }], [])[0].total.issues.find(i => i.code === 'fixedNotCounted');
+  assert.equal(fn.accountId, 'card', '固定支出掛在沒填餘額的帳戶要提示');
+  assert.equal(Snap.explainIssue({ code: 'unassignedFixed', cents: -1 }, String, id => id).who, '—');
 });
 
 test('核對：最新期間在前，負值代表多出，每 30 天換算', () => {
