@@ -2022,6 +2022,11 @@ test('各期比較滾動平均按天數加權換成每30天，支出＝固定支
   assert.equal(a.fixedPer30Cents + a.livingPer30Cents, a.outflowPer30Cents);
   assert.equal(a.assetChangePer30Cents, -30000);
   assert.equal(Snap.rollingAverage(list, 1).days, 20, '窗口只取最近一期');
+  // 生活花費另扣浮動收支等調整時，用掉＝固定＋生活＋調整；各期少記正負不互相抵銷
+  const q = (to, days, unrec) => ({ from: '2026-01-01', to, days, total: { outflowCents: 30000, fixedOutCents: 10000, livingCents: 15000, unrecordedCents: unrec } });
+  const b = Snap.rollingAverage([q('2026-02-10', 15, 500), q('2026-01-26', 15, -500)], 2);
+  assert.equal(b.fixedPer30Cents + b.livingPer30Cents + b.adjustPer30Cents, b.outflowPer30Cents);
+  assert.equal(b.unrecordedCents, 1000, '+500 與 −500 不可抵成 0');
   assert.equal(Snap.rollingAverage([], 3), null);
 });
 

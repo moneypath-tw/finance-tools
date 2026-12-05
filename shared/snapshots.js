@@ -296,7 +296,10 @@ const Snapshots = (() => {
     const change = used.map(p => (assets.find(a => a.date === p.to) || {}).changeCents).filter(v => Number.isInteger(v));
     return { periods: used.length, days, from: used[used.length - 1].from, to: used[0].to,
       outflowPer30Cents: per30(sum(p => p.total.outflowCents || 0)), fixedPer30Cents: per30(sum(p => p.total.fixedOutCents || 0)), livingPer30Cents: per30(sum(p => p.total.livingCents || 0)),
-      unrecordedCents: sum(p => p.total.unrecordedCents || 0),
+      // 用掉 ≠ 固定＋生活：生活花費另扣浮動收支、手記收入、轉帳、不計入帳戶，差額單獨列出，畫面才加得起來
+      adjustPer30Cents: per30(sum(p => (p.total.outflowCents || 0) - (p.total.fixedOutCents || 0) - (p.total.livingCents || 0))),
+      // 各期「少記」正負不互相抵銷（A 期少記支出、B 期少記收入不是對得上），所以逐期取絕對值再加
+      unrecordedCents: sum(p => Math.abs(p.total.unrecordedCents || 0)),
       assetChangePer30Cents: change.length === used.length ? per30(change.reduce((s, v) => s + v, 0)) : null };
   };
   // 總資產曲線：每次核對的帳戶合計（漏填的帳戶沿用上次數字）、與上次相比的變化，以及每 30 天換算的變化與前一期比進步或退步
@@ -323,15 +326,16 @@ const Snapshots = (() => {
   const explainIssue = (i, fmt, nameOf) => {
     const n = nameOf(i.accountId), abs = fmt(Math.abs(i.cents || 0));
     switch (i.code) {
-      case 'missingSpend': return { text: `${n} 少了 ${abs} 沒有對應帳目`, fix: '可能有花費沒記、轉到別的帳戶沒記、或餘額填錯；到帳本補記，或補一筆轉帳' };
-      case 'missingIncome': return { text: `${n} 多了 ${abs} 沒有對應帳目`, fix: '可能有收入／退款／利息沒記、別的帳戶轉入沒記；投資帳戶多半是市價漲跌，可不處理' };
+      // mark＝行首符號（無彩色、靠形狀分辨）：▼少 ▲多 ⇄轉 ＋新 ？缺
+      case 'missingSpend': return { mark: '▼', text: `${n} 少了 ${abs}，沒有對應帳目`, fix: '補記花費或轉帳；也可能餘額填錯' };
+      case 'missingIncome': return { mark: '▲', text: `${n} 多了 ${abs}，沒有對應帳目`, fix: '補記收入、退款、利息；投資帳戶是市價漲跌，可不處理' };
       case 'inferredTransfer': return i.recorded
-        ? { text: `${nameOf(i.fromAccountId)} 轉了 ${abs} 到 ${nameOf(i.toAccountId)}（沒記帳，兩邊餘額剛好一減一增，已推算並自動記入帳本）`, fix: '不是轉帳就改核對餘額，或到帳本刪掉這筆「推算轉帳」；不算花費也不算收入' }
-        : { text: `${nameOf(i.fromAccountId)} 可能轉了 ${abs} 到 ${nameOf(i.toAccountId)}（兩邊餘額剛好一減一增）`, fix: '尚未記入帳本；再儲存一次核對或重新整理就會自動補記' };
-      case 'newAccount': return { text: `${n} 是第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '若這筆錢本來就有、不是轉入，生活費會被少算；到「核對」重填這次，並在該帳戶填期初餘額' };
-      case 'skippedAccount': return { text: `${n} 上次有填、這次沒填（上次 ${fmt(i.cents)}）`, fix: '這次沒填餘額，該帳戶的進出沒算進去；補填餘額' };
-      case 'noRate': return { text: `有 ${i.count} 筆外幣帳目缺匯率，推算時被略過`, fix: '到帳本補上「當下匯率」' };
-      case 'outOfScope': return { text: `${n} 變動 ${fmt(i.cents)}，這個帳戶不計入生活花費`, fix: '不影響生活費；要計入就到首頁「計入生活花費的帳戶」勾選' };
+        ? { mark: '⇄', text: `${nameOf(i.fromAccountId)} 轉了 ${abs} 到 ${nameOf(i.toAccountId)}（已自動記入帳本）`, fix: '不是轉帳就改餘額，或刪掉帳本裡的「推算轉帳」' }
+        : { mark: '⇄', text: `${nameOf(i.fromAccountId)} 可能轉了 ${abs} 到 ${nameOf(i.toAccountId)}`, fix: '再儲存一次核對就會自動補記' };
+      case 'newAccount': return { mark: '＋', text: `${n} 第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '錢本來就有的話，到「核對」填期初餘額' };
+      case 'skippedAccount': return { mark: '？', text: `${n} 這次沒填餘額（上次 ${fmt(i.cents)}）`, fix: '補填餘額，否則進出沒算進去' };
+      case 'noRate': return { mark: '？', text: `${i.count} 筆外幣帳目缺匯率，已略過`, fix: '到帳本補「當下匯率」' };
+      case 'outOfScope': return { mark: '—', text: `${n} 變動 ${fmt(i.cents)}，不計入生活花費`, fix: '不影響生活費；要計入就到首頁勾選該帳戶' };
       default: return null;
     }
   };
