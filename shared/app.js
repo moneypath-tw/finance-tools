@@ -2329,7 +2329,9 @@ const App = (() => {
         (() => {
           const rows = (t.issues || []).map(i => Snapshots.explainIssue(i, Money.formatTWD, nameOf)).filter(Boolean);
           return el('div', { class: 'summary-block' }, [el('h3', { text: '為什麼對不上帳' }),
-            rows.length ? el('ul', { class: 'recon-issues' }, rows.map(r => el('li', {}, [el('strong', { text: `${r.mark || '・'} ${r.text}` }), el('br'), el('small', { text: `→ ${r.fix}` })])))
+            rows.length ? el('div', { class: 'table-scroll' }, [el('table', {}, [
+              el('thead', {}, [el('tr', {}, ['狀況', '帳戶', '金額', '怎麼做'].map(h => el('th', { text: h })))]),
+              el('tbody', {}, rows.map(r => el('tr', {}, [el('td', { text: `${r.mark || '・'} ${r.label}` }), el('td', { text: r.who }), el('td', { class: 'mono', text: r.amt }), el('td', { text: r.fix })])))])])
               : el('p', { class: 'notice', text: '✓ 這一期對得上，沒有缺漏。' })]);
         })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（已扣掉有記帳的轉帳；沒記又配不出的互轉仍僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [

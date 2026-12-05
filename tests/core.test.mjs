@@ -1632,6 +1632,8 @@ test('核對：轉到沒核對的帳戶、一般手記收入、範圍外帳戶�
   const fmt = (c) => String(c);
   p4.total.issues.forEach(i => assert.ok(Snap.explainIssue(i, fmt, id => id).text));
   assert.equal(Snap.explainIssue({ code: 'x' }, fmt, id => id), null);
+  const rowCols = Snap.explainIssue({ code: 'inferredTransfer', fromAccountId: 'A', toAccountId: 'B', cents: -500 }, String, id => id);
+  assert.deepEqual([rowCols.label, rowCols.who, rowCols.amt], ['互轉', 'A → B', '500'], '表格欄位：狀況／帳戶／金額');
 });
 
 test('核對：兩帳戶餘額一減一增剛好相同＝推算出沒記的轉帳，不報漏記、不算生活花費', () => {

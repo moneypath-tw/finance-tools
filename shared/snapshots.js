@@ -323,7 +323,16 @@ const Snapshots = (() => {
 
   // 「為什麼對不上」的白話說明與下一步（periods 的 total.issues 逐項轉成一行；畫面與測試共用，不在別處另寫）
   //   fmt＝金額格式化、nameOf＝帳戶名稱；回傳 { text, fix }，沒有對應說明的 code 回 null
+  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', newAccount: '新帳戶', skippedAccount: '沒填', noRate: '缺匯率', outOfScope: '不計入' };
+  // 表格用的欄位（狀況／帳戶／金額）與說明文字同一來源，不在畫面另寫
   const explainIssue = (i, fmt, nameOf) => {
+    const r = explainRaw(i, fmt, nameOf);
+    if (!r) return null;
+    const pair = i.code === 'inferredTransfer';
+    return { ...r, label: ISSUE_LABEL[i.code], who: pair ? `${nameOf(i.fromAccountId)} → ${nameOf(i.toAccountId)}` : (i.code === 'noRate' ? '—' : nameOf(i.accountId)),
+      amt: i.code === 'noRate' ? `${i.count} 筆` : fmt(Math.abs(i.cents || 0)) };
+  };
+  const explainRaw = (i, fmt, nameOf) => {
     const n = nameOf(i.accountId), abs = fmt(Math.abs(i.cents || 0));
     switch (i.code) {
       // mark＝行首符號（無彩色、靠形狀分辨）：▼少 ▲多 ⇄轉 ＋新 ？缺
