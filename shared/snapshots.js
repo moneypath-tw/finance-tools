@@ -15,6 +15,7 @@ const Snapshots = (() => {
   const DAY = 86400000;
   // 對不上的金額不到 1 元（100 分）是外幣換算的進位尾差：新台幣沒有比元更小的單位，不當成漏記、也不拿去配推算轉帳
   const snapNoise = (cents) => (Math.abs(cents) < 100 ? 0 : cents);
+  const UNASSIGNED = '__unassigned__'; // planned() 裡「沒指定帳戶的固定支出」的鍵，不是真的帳戶
   const dateValue = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
 
   // 期間 (from, to] 內有幾次「每月第 day 日」：月底較短時算在當月最後一天
@@ -39,7 +40,7 @@ const Snapshots = (() => {
   const planned = (items, from, to, entries = null) => {
     const out = {};
     const add = (id, key, cents) => {
-      if (!id) return;
+      if (!id) return; // 收入／儲蓄沒帳戶無從入帳，仍略過
       out[id] = out[id] || { inCents: 0, fixedOutCents: 0 };
       out[id][key] += cents;
     };
@@ -57,7 +58,7 @@ const Snapshots = (() => {
       if (actualIds.has(ev.id)) continue;
       if (ev.type === 'income') add(ev.accountId, 'inCents', ev.cents);
       else if (ev.type === 'saving') { add(ev.accountId, 'inCents', ev.cents); add(ev.fromAccountId, 'inCents', -ev.cents); }
-      else if (ev.type === 'expense') add(ev.accountId, 'fixedOutCents', ev.cents);
+      else if (ev.type === 'expense') add(ev.accountId || UNASSIGNED, 'fixedOutCents', ev.cents); // 沒指定帳戶也要算進固定支出
     }
     for (const { e, cents } of actuals) {
       if (!(e.date > from && e.date <= to)) continue;
@@ -132,6 +133,10 @@ const Snapshots = (() => {
       //   和它們之間的手記轉帳視為資金移動。沒給＝所有有填餘額的帳戶
       const counted = accounts.filter(x => !scopeIds || scopeIds.has(x.id));
       total.livingCents = counted.reduce((s, x) => s + x.outflowCents - x.fixedOutCents, 0);
+      // 沒指定帳戶的固定支出：實際從哪個帳戶扣不明，但錢一定已含在餘額變化裡，所以計入固定支出並從生活花費扣掉
+      const unassignedFixed = plan[UNASSIGNED]?.fixedOutCents || 0;
+      total.fixedOutCents += unassignedFixed;
+      total.livingCents -= unassignedFixed;
       const issues = [];
       if (entries) {
         const old = new Set(accounts.filter(x => !x.isNew).map(x => x.id));
