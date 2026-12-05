@@ -2329,8 +2329,8 @@ const App = (() => {
         (() => {
           const rows = (t.issues || []).map(i => Snapshots.explainIssue(i, Money.formatTWD, nameOf)).filter(Boolean);
           return el('div', { class: 'summary-block' }, [el('h3', { text: '為什麼對不上帳' }),
-            rows.length ? el('ul', {}, rows.map(r => el('li', {}, [el('strong', { text: r.text }), el('br'), el('small', { text: r.fix })])))
-              : el('p', { class: 'notice', text: '這一期每個帳戶都對得上帳目，沒有發現缺漏。' })]);
+            rows.length ? el('ul', { class: 'recon-issues' }, rows.map(r => el('li', {}, [el('strong', { text: `${r.mark || '・'} ${r.text}` }), el('br'), el('small', { text: `→ ${r.fix}` })])))
+              : el('p', { class: 'notice', text: '✓ 這一期對得上，沒有缺漏。' })]);
         })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（已扣掉有記帳的轉帳；沒記又配不出的互轉仍僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, ['帳戶', '期初', '計畫存入', '期末', '推算用掉'].map(h => el('th', { text: h })))]),
@@ -2382,8 +2382,9 @@ const App = (() => {
             el('p', { class: 'mono big', text: `用掉 ${outflowText(roll.outflowPer30Cents)}` }),
             el('p', { class: 'notice', text: `固定支出 ${Money.formatTWD(roll.fixedPer30Cents)}` }),
             el('p', { class: 'notice', text: `＋生活花費 ${outflowText(roll.livingPer30Cents)}` }),
+            roll.adjustPer30Cents ? el('p', { class: 'notice', text: `＋浮動收支／轉帳／不計入帳戶調整 ${outflowText(roll.adjustPer30Cents)}（讓三項加起來等於用掉）` }) : null,
             el('p', { class: 'notice', text: roll.assetChangePer30Cents === null ? '總資產變化資料不足' : `總資產每 30 天變化 ${Money.formatTWD(roll.assetChangePer30Cents)}` }),
-            roll.unrecordedCents ? el('p', { class: 'notice neg', text: `這段有 ${Money.formatTWD(Math.abs(roll.unrecordedCents))} 對不上帳` }) : null
+            roll.unrecordedCents ? el('p', { class: 'notice neg', text: `這段各期合計 ${Money.formatTWD(roll.unrecordedCents)} 對不上帳` }) : null
           ]) : null;
           return [rollView, el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-each' }, [el('summary', { text: `逐期明細（${periods.length} 期）` }), periodLines(periodSplit.recent), ...periodSplit.older.map(g => el('details', { class: 'compact-settings', 'data-collapse-id': `periods-older-${g.ym}` }, [el('summary', { text: `${g.ym}（${g.rows.length} 期）` }), periodLines(g.rows)])), el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-full-table' }, [el('summary', { text: '完整欄位表' }), periodTable(periods)])])];
         })(),
