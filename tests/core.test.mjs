@@ -1189,6 +1189,10 @@ test('生活花費帳戶：自動判斷涵蓋常見帳戶組合，自選優先�
   const P = api.Planning;
   const acc = (id, nature, liquid) => ({ id, nature, liquid });
   const ids = (r) => [...r.ids].sort().join(',');
+  // 專款帳戶（可動用、甚至是固定支出帳戶）的花費只屬於其專案：自動判斷不計入；手動勾選才算
+  const earmarked = P.livingSpendAccounts({ accounts: [acc('cash', 'cash', true), acc('trip', 'earmarked', true)], spendIds: ['trip'] });
+  assert.equal(ids(earmarked), 'cash', '專款帳戶不計入生活花費');
+  assert.equal(ids(P.livingSpendAccounts({ accounts: [acc('cash', 'cash', true), acc('trip', 'earmarked', true)], chosenIds: ['trip'] })), 'trip', '使用者勾選優先');
   // 單一銀行帳戶包辦一切（預設設定）：銀行與現金都算
   const single = P.livingSpendAccounts({ accounts: [acc('cash', 'cash', true), acc('bank', 'checking', true)], spendIds: ['bank', 'bank'], savingIds: ['bank'] });
   assert.equal(ids(single), 'bank,cash');
@@ -1197,7 +1201,7 @@ test('生活花費帳戶：自動判斷涵蓋常見帳戶組合，自選優先�
   const split = [acc('salary', 'checking', true), acc('card', 'credit', false), acc('save', 'savings', true), acc('trip', 'earmarked', true), acc('etf', 'investment', false), acc('cash', 'cash', true)];
   assert.equal(ids(P.livingSpendAccounts({ accounts: split, spendIds: ['salary', 'salary', 'salary'], savingIds: ['save', 'save', 'trip'] })), 'card,cash,salary');
   // 生活費帳戶同時是緊急預備金帳戶：仍算（支出用途優先）
-  assert.equal(ids(P.livingSpendAccounts({ accounts: split, spendIds: ['save', 'salary'], savingIds: ['save'] })), 'card,cash,salary,save,trip');
+  assert.equal(ids(P.livingSpendAccounts({ accounts: split, spendIds: ['save', 'salary'], savingIds: ['save'] })), 'card,cash,salary,save', '專款帳戶 trip 即使可動用也不計入');
   // 自選優先；不存在的帳戶忽略；全部無效＝回到自動
   const chosen = P.livingSpendAccounts({ accounts: split, chosenIds: ['card', 'gone'], spendIds: ['salary'] });
   assert.equal(ids(chosen), 'card');

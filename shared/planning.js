@@ -107,7 +107,7 @@ const Planning = (() => {
   };
   // 哪些帳戶的支出算生活花費：使用者有勾選就照勾選；沒勾選時自動判斷——
   //   算：生活費、固定支出、薪資入帳帳戶，信用卡（刷卡就是花費），其他可動用帳戶（例如現金）
-  //   不算：只搭配儲蓄用途的帳戶（緊急預備金、緩衝預備金、成本目標；在那裡付款多半是動用存款）、投資等不算可動用的帳戶
+  //   不算：專款帳戶（nature earmarked，花費只屬於其專案）、只搭配儲蓄用途的帳戶（緊急預備金、緩衝預備金、成本目標；在那裡付款多半是動用存款）、投資等不算可動用的帳戶
   //   accounts：[{ id, nature, liquid }]
   const livingSpendAccounts = ({ accounts, chosenIds = [], spendIds = [], savingIds = [] }) => {
     const chosen = chosenIds.filter(id => accounts.some(a => a.id === id));
@@ -115,6 +115,8 @@ const Planning = (() => {
     const spend = new Set(spendIds), saving = new Set(savingIds);
     // 每個帳戶的判斷原因一起回傳，畫面逐列顯示「計入／不計入＋一句原因」，不讓使用者猜
     const why = (a) => {
+      // 專款專用的花費只屬於它的專案，不混進日常生活花費（即使它是可動用帳戶或掛了固定支出）；要計入請手動勾選
+      if (a.nature === 'earmarked') return [false, '專款帳戶，花費只屬於它的專案'];
       if (spend.has(a.id)) return [true, '生活費、固定支出或薪資入帳帳戶'];
       if (a.nature === 'credit') return [true, '信用卡，刷卡就是花費'];
       if (a.liquid && !saving.has(a.id)) return [true, '可動用帳戶'];
