@@ -1,5 +1,6 @@
 // 線上版瀏覽器實測（離線、無 npm 套件）：在 localhost 起靜態伺服器，用無頭 Chrome 的 DevTools 協定檢查
-// 真實保存資料能還原、離線快取註冊、斷網仍可開啟、被 iframe 嵌入時會跳出。node --test 測不到這些瀏覽器行為。
+// 真實保存資料能還原、離線快取註冊、斷網仍可開啟、被 iframe 嵌入時會跳出；以及多分頁不互蓋、localStorage 滿、
+// 綁定檔權限失效、Service Worker 更新（第 6 段，2026-12-05 紅隊）。node --test 測不到這些瀏覽器行為。
 // Usage: node scripts/online-browser-check.mjs        （CHROME 環境變數可改 Chrome 路徑）
 // Exit 0 全部通過；1 任一項失敗或找不到 Chrome。
 import { spawn } from 'node:child_process';
@@ -36,8 +37,9 @@ let ws, seq = 0; const pending = new Map(); const events = [];
 const dialogs = [];
 const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
 const evaluate = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+const go = async (url) => { await send('Page.navigate', { url }); await sleep(2500); };
 const results = [];
-const check = (name, ok, detail = '') => { results.push(ok); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`); };
+const check =(name, ok, detail = '') => { results.push(ok); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`); };
 try {
   let target;
   for (let i = 0; i < 50 && !target; i++) { await sleep(200); try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page'); } catch {} }
@@ -45,7 +47,6 @@ try {
   await new Promise((r) => ws.addEventListener('open', r));
   ws.addEventListener('message', (m) => { const d = JSON.parse(m.data); if (d.id && pending.has(d.id)) { const p = pending.get(d.id); pending.delete(d.id); d.error ? p.reject(new Error(d.error.message)) : p.resolve(d.result); } else if (d.method) { events.push(d); if (d.method === 'Page.javascriptDialogOpening') { dialogs.push(d.params.message); send('Page.handleJavaScriptDialog', { accept: true }); } } });
   await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
-  const go = async (url) => { await send('Page.navigate', { url }); await sleep(2500); };
 
   // 1. real saved state: sample config + ledger put where the app keeps them, then a fresh load
   const sampleLedger = JSON.parse(fs.readFileSync(path.join(root, 'sample-data/ledger.sample.json'), 'utf8'));
@@ -426,6 +427,110 @@ try {
   const topUrl = await evaluate('location.href');
   check('embedding page busted to top-level app', topUrl.endsWith('/index.html'), topUrl);
 } catch (err) { check('test harness', false, err.message); }
+// own try: an earlier section that throws must not hide these results
+try {
+  // 6. browser-only failure paths from the 2026-12-05 red team (node --test cannot reach them)
+  const WS_KEY = 'finance-tools.workspace.v1';
+  const storedEnvelope = () => evaluate(`JSON.parse(localStorage.getItem('${WS_KEY}'))`);
+
+  // 6a. two tabs: when another tab saves newer data, this tab must not write its old copy back over it
+  //     hidden tab → reloads with the new data; visible tab → stops saving and says why. Round 1 removes an entry in
+  //     the other tab, round 2 puts it back, so each round's newer data differs from what this tab holds.
+  let movedEntry = null;
+  for (const mode of ['hidden', 'visible']) {
+    await go(`${base}/index.html`);
+    await evaluate('window.__sameDocument = 1; true');
+    const tabB = await (await fetch(`http://127.0.0.1:${port}/json/new?${base}/README.md`, { method: 'PUT' })).json();
+    const wsB = new WebSocket(tabB.webSocketDebuggerUrl);
+    await new Promise((r) => wsB.addEventListener('open', r));
+    await sleep(1500);
+    if (mode === 'visible') await send('Page.bringToFront');
+    const visibility = await evaluate('document.visibilityState');
+    const evalB = (expr) => new Promise((resolve, reject) => {
+      wsB.addEventListener('message', function onMsg(m) { const d = JSON.parse(m.data); if (d.id !== 1) return; wsB.removeEventListener('message', onMsg); d.result?.exceptionDetails ? reject(new Error(d.result.exceptionDetails.text)) : resolve(d.result?.result?.value); });
+      wsB.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, returnByValue: true } }));
+    });
+    const edit = movedEntry ? `env.ledger.entries.unshift(${JSON.stringify(movedEntry)}); const moved = null` : 'const moved = env.ledger.entries.shift()';
+    const result = await evalB(`(() => { const env = JSON.parse(localStorage.getItem('${WS_KEY}')); ${edit}; env.savedAt = new Date().toISOString(); localStorage.setItem('${WS_KEY}', JSON.stringify(env)); return { moved, ids: env.ledger.entries.map(e => e.id) }; })()`);
+    if (result.moved) movedEntry = result.moved;
+    await sleep(1500);
+    const reloadedA = await evaluate('window.__sameDocument !== 1');
+    const savedFromA = await evaluate('Promise.resolve(IO.saveNow()).then(v => !!v)');
+    await sleep(500);
+    const afterIds = (await storedEnvelope()).ledger.entries.map((e) => e.id);
+    const tabNotice = await evaluate(`document.querySelector('#storage-status-text')?.textContent || ''`);
+    const expectBranch = mode === 'hidden' ? reloadedA : (!reloadedA && !savedFromA && tabNotice.includes('另一個分頁'));
+    check(`two tabs (this tab ${mode}): other tab's newer data is not overwritten`, !!movedEntry && JSON.stringify(afterIds) === JSON.stringify(result.ids) && visibility === mode && expectBranch,
+      JSON.stringify({ visibility, reloadedA, savedFromA, tabNotice, afterIds, expected: result.ids }));
+    wsB.close();
+    await fetch(`http://127.0.0.1:${port}/json/close/${tabB.id}`);
+  }
+
+  // 6b. localStorage full: the save failure must show, the leave warning must fire, and freeing space must save again
+  await go(`${base}/index.html`);
+  const quota = await evaluate(`(() => {
+    const keep = localStorage.getItem('${WS_KEY}');
+    localStorage.removeItem('${WS_KEY}');
+    let i = 0;
+    for (let size = 1 << 20; size >= 64;) { try { localStorage.setItem('probe-fill-' + i, 'x'.repeat(size)); i++; } catch { size >>= 1; } }
+    IO.markDirty();
+    const failText = document.querySelector('#storage-status-text').textContent;
+    const savedWhileFull = localStorage.getItem('${WS_KEY}') !== null;
+    const leave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leave);
+    for (let k = 0; k < i; k++) localStorage.removeItem('probe-fill-' + k);
+    IO.markDirty();
+    const restored = JSON.parse(localStorage.getItem('${WS_KEY}') || 'null');
+    return { fillers: i, failText, savedWhileFull, warned: leave.defaultPrevented, restoredEntries: restored?.ledger?.entries?.length ?? -1, keptEntries: JSON.parse(keep).ledger.entries.length };
+  })()`);
+  check('localStorage full: failure shown, leave warning fires, saves again after space frees', quota.fillers > 0 && !quota.savedWhileFull && quota.failText.includes('自動保存失敗') && quota.warned && quota.restoredEntries === quota.keptEntries, JSON.stringify(quota));
+
+  // 6c. bound file loses write permission (Chrome drops it on restart, 2026-11-02 incident). Headless Chrome cannot
+  //     show the real save picker or revoke a real grant, so a stand-in handle reports 'prompt' until a real click grants it.
+  // after ~10 MB of churn in 6b, Chrome can deliver the last storage event late, into the next page of this tab;
+  // that page would then (correctly) refuse to save as if another tab wrote. Let it drain first.
+  await sleep(3000);
+  await go(`${base}/index.html`);
+  const fresh = await evaluate(`document.querySelector('#storage-status-text').textContent`);
+  if (fresh.includes('另一個分頁')) throw new Error('6c started on a page already marked stale by a leftover storage event');
+  await evaluate(`(() => {
+    window.__file = { permission: 'prompt', requested: 0, written: '' };
+    const handle = { name: 'probe.json', kind: 'file',
+      queryPermission: async () => __file.permission,
+      requestPermission: async () => { __file.requested++; __file.permission = 'granted'; return 'granted'; },
+      createWritable: async () => { let buf = ''; return { write: async (s) => { buf += s; }, close: async () => { __file.written = buf; } }; } };
+    window.showSaveFilePicker = async () => handle;
+    return true;
+  })()`);
+  // storing the stand-in in IndexedDB fails (not cloneable); the handle is already active for this page, which is what is tested
+  await evaluate('IO.bindWorkspaceFile().catch(() => null).then(() => true)');
+  await evaluate('IO.markDirty(); true');
+  await sleep(500);
+  const revoked = await evaluate(`({ info: IO.getBindingInfo(), indicator: document.querySelector('#save-indicator-text')?.textContent || '', file: { ...__file } })`);
+  // a real mouse click (CDP input = user gesture) is what the browser requires before asking for permission again
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 5, y: 5, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 5, y: 5, button: 'left', clickCount: 1 });
+  await sleep(800);
+  const regranted = await evaluate(`({ info: IO.getBindingInfo(), file: { requested: __file.requested, hasLedger: !!JSON.parse(__file.written || '{}').ledger } })`);
+  check('bound file permission lost: shown as not updated, next click re-asks and writes the data', revoked.info.fileStale && revoked.indicator.includes('未更新') && revoked.file.written === ''
+    && regranted.file.requested >= 1 && regranted.file.hasLedger && !regranted.info.fileStale, JSON.stringify({ revoked, regranted }));
+  await evaluate('IO.unbindWorkspaceFile().then(() => true)');
+
+  // 6d. service worker update: a deploy that bumps the cache name replaces the old cache and keeps the saved data
+  const beforeUpdate = await storedEnvelope();
+  deployed['sw.js'] = fs.readFileSync(path.join(root, 'sw.js'), 'utf8').replace(/moneypath-static-v\d+/, 'moneypath-static-vprobe');
+  await go(`${base}/index.html`);
+  let cacheKeys = [];
+  for (let i = 0; i < 20 && !(cacheKeys.length === 1 && cacheKeys[0] === 'moneypath-static-vprobe'); i++) { await sleep(500); cacheKeys = await evaluate('caches.keys()'); }
+  await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await go(`${base}/index.html`);
+  const offlineAfterUpdate = await evaluate(`!!document.querySelector('#panel-health') && typeof App === 'object'`);
+  await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  const afterUpdate = await storedEnvelope();
+  check('service worker update: old cache removed, offline still works, saved data unchanged', cacheKeys.length === 1 && cacheKeys[0] === 'moneypath-static-vprobe' && offlineAfterUpdate
+    && JSON.stringify(afterUpdate.ledger) === JSON.stringify(beforeUpdate.ledger) && JSON.stringify(afterUpdate.config) === JSON.stringify(beforeUpdate.config), JSON.stringify({ cacheKeys, offlineAfterUpdate }));
+  delete deployed['sw.js'];
+} catch (err) { check('red-team browser paths harness', false, err.message); }
 finally {
   try { ws?.close(); } catch {}
   // Windows 上 proc.kill() 只殺主行程，子行程會留著佔住除錯埠，下次執行就卡住
