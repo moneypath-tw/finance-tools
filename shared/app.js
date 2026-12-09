@@ -56,9 +56,12 @@ const App = (() => {
     for (const s of nextScenarios) for (const key of ['allocationPercents', 'downPaymentCurrentCents', 'downPaymentRequiredCents', 'referenceNote']) delete s[key];
     // 舊版預設的養老金每月生活費 1,901 元沒有依據，改成第一次開啟時帶入目前每月支出
     for (const s of nextScenarios) if (s.scenarioId === 'eldercare_fund' && s.monthlyLivingCostCents === 190100) s.monthlyLivingCostCents = null;
-    Validation.repairWorkspace({ config: nextConfig, scenarios: nextScenarios }, DEFAULT_CONFIG);
+    // 工時反推設定也要經過修復與驗證：舊檔或手改的壞欄位（例如換算鏈有 null）換回預設，不在畫面計算時丟錯
+    const nextWage = saved.wageReverseScenario && typeof saved.wageReverseScenario === "object" && !Array.isArray(saved.wageReverseScenario)
+      ? { ...structuredClone(WAGE_REVERSE_SCENARIO), ...saved.wageReverseScenario } : structuredClone(WAGE_REVERSE_SCENARIO);
+    Validation.repairWorkspace({ config: nextConfig, scenarios: nextScenarios, wageReverseScenario: nextWage }, DEFAULT_CONFIG);
     // 情境內容錯誤不擋載入：編輯中本來就允許暫時不合法，畫面會顯示錯誤讓使用者修正
-    const checkedWorkspace = Validation.validateWorkspace({ config: nextConfig, ledger: nextLedger, scenarios: nextScenarios }, { scenarioContentChecks: false });
+    const checkedWorkspace = Validation.validateWorkspace({ config: nextConfig, ledger: nextLedger, scenarios: nextScenarios, wageReverseScenario: nextWage }, { scenarioContentChecks: false });
     lastRestoreErrors = checkedWorkspace.errors;
     if (!checkedWorkspace.valid) return false;
     config = nextConfig;
@@ -66,7 +69,7 @@ const App = (() => {
     scenarios = nextScenarios;
     const trip = scenarios.find(s => s.scenarioId === "trip_budget");
     if (trip?.label?.startsWith("旅費預算試算（")) trip.label = "旅費預算試算";
-    if (saved.wageReverseScenario && typeof saved.wageReverseScenario === "object") wageReverseScenario = { ...structuredClone(WAGE_REVERSE_SCENARIO), ...saved.wageReverseScenario };
+    wageReverseScenario = nextWage;
     currentScenarioId = scenarios.some(s => s.scenarioId === config.ui?.currentScenarioId) ? config.ui.currentScenarioId : scenarios[0]?.scenarioId;
     return true;
   };

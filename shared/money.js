@@ -13,9 +13,10 @@ const Money = (() => {
   // 幣別感知格式化：TWD 顯示「元」、EUR 顯示「€」...未知幣別直接顯示代碼，避免裸數字看不出單位
   const formatMoney = (cents, currency = 'TWD') => {
     const yuan = toYuan(cents);
-    const sign = yuan < 0 ? '-' : '';
     // 台幣顯示到整數元；外幣保留兩位小數（使用者輸入的原始金額，四捨五入會失真）
     const num = Math.abs(yuan).toLocaleString('zh-Hant-TW', { maximumFractionDigits: currency === 'TWD' ? 0 : 2 });
+    // 四捨五入後是 0（例如 −0.3 元）就不帶負號，否則畫面會出現「-0元」
+    const sign = yuan < 0 && /[1-9]/.test(num) ? '-' : '';
     const unit = CURRENCY_UNITS[currency] || currency;
     return currency === 'EUR' || currency === 'USD' ? `${sign}${unit}${num}` : `${sign}${num}${unit}`;
   };
