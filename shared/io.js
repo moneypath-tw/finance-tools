@@ -13,6 +13,8 @@ const IO = (() => {
   // 另一個分頁寫入了較新的工作區：這個分頁手上的是舊資料，再保存就會覆蓋掉對方的修改
   let staleFromOtherTab = false;
   const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+  // 主流瀏覽器每個網站的 localStorage 約 5,000,000 個字元（UTF-16）；匯入後存不進去會讓資料只留在記憶體
+  const LOCAL_STORAGE_CHARS = 5_000_000;
   const WORKSPACE_KEY = 'finance-tools.workspace.v1';
   const DB_NAME = 'finance-tools-local';
   const HISTORY_LIMIT = 20;
@@ -249,6 +251,19 @@ const IO = (() => {
   // 完整工作區匯出：與 localStorage／綁定檔案同一個外框（currentEnvelope）
   const exportWorkspace = () => exportJson(currentEnvelope(), 'finance_tools_workspace');
 
+  // 目前 localStorage 除了指定鍵以外已用的字元數；無法列舉（非瀏覽器環境）回 null，代表不檢查
+  const storedCharsExcept = (skipKey) => {
+    try {
+      if (!globalThis.localStorage || typeof localStorage.key !== 'function' || typeof localStorage.length !== 'number') return null;
+      let total = 0;
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key === null || key === skipKey) continue;
+        total += key.length + (localStorage.getItem(key) || '').length;
+      }
+      return total;
+    } catch { return null; }
+  };
   // 讀取使用者選取的檔案，回傳 Promise<object>；格式錯誤或版本不符會丟出可讀訊息，不覆蓋現有資料
   const importJsonFile = (file, { expectedSchemaVersion } = {}) =>
     new Promise((resolve, reject) => {
@@ -268,6 +283,12 @@ const IO = (() => {
         // JSON 的 null、數字、字串、陣列沒有欄位可讀；不擋的話下面會丟錯，Promise 永遠不結束，畫面卡在匯入中
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           reject(new Error('檔案內容不是錢路的資料格式（最外層必須是物件），未覆蓋現有資料。'));
+          return;
+        }
+        // 匯入的資料會取代目前工作區；其他鍵（舊版備份等）加上檔案內容超過容量就先擋，不讓自動保存在匯入後才失敗
+        const otherChars = storedCharsExcept(WORKSPACE_KEY);
+        if (otherChars !== null && otherChars + reader.result.length > LOCAL_STORAGE_CHARS) {
+          reject(new Error(`這份檔案放進瀏覽器會超過本機儲存容量（約 ${(LOCAL_STORAGE_CHARS / 1_000_000).toFixed(0)} 百萬字元），未匯入，也未覆蓋現有資料。請先下載備份，再清掉舊的另存資料。`));
           return;
         }
         if (expectedSchemaVersion !== undefined && parsed.schemaVersion !== undefined

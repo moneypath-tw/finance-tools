@@ -17,6 +17,12 @@ const Validation = (() => {
   };
   const isValidMonth = (value) => typeof value === 'string' && monthPattern.test(value) && yearInRange(value);
 
+  // 量級與筆數上限：單筆超過 10 億元多半是多打了零；最大筆數×最大金額仍在 Number.MAX_SAFE_INTEGER 內，加總不失真
+  const LIMITS = Object.freeze({ maxAbsAmountCents: 100_000_000_000, maxLedgerEntries: 50_000, maxRecurringFlows: 1_000, maxScenarioItems: 1_000 });
+  const tooLarge = (v) => finite(v) && Math.abs(v) > LIMITS.maxAbsAmountCents;
+  const tooLargeError = (path) => error(path, 'AMOUNT_TOO_LARGE', `金額超過上限 ${(LIMITS.maxAbsAmountCents / 100).toLocaleString('zh-Hant-TW')} 元，請確認是否多打了零`);
+  const tooManyError = (path, code, max) => error(path, code, `筆數超過上限 ${max.toLocaleString('zh-Hant-TW')} 筆`);
+
   const validRate = (r) => finite(r) && r > -1 && r <= 0.20;
   const validateQuickPlan = (p) => {
     const errors = [];
@@ -38,6 +44,7 @@ const Validation = (() => {
     const errors = [];
     if (!data || typeof data !== 'object' || !Array.isArray(data.entries)) return { valid: false, errors: [error('', 'INVALID_LEDGER', '帳本必須包含 entries 陣列')], warnings: [] };
     const ids = new Set();
+    if (data.entries.length > LIMITS.maxLedgerEntries) errors.push(tooManyError('entries', 'TOO_MANY_ENTRIES', LIMITS.maxLedgerEntries));
     data.entries.forEach((e, i) => {
       const p = `entries[${i}]`;
       if (!e || typeof e !== 'object') { errors.push(error(p, 'INVALID_ENTRY', '帳目必須是物件')); return; }
@@ -48,6 +55,8 @@ const Validation = (() => {
       if (!['expense', 'income', 'wishlist', 'transfer'].includes(e.type)) errors.push(error(`${p}.type`, 'INVALID_TYPE', '帳目類型不合法'));
       if (e.type === 'transfer' && (!e.fromAccount || !e.toAccount || e.fromAccount === e.toAccount)) errors.push(error(p, 'INVALID_TRANSFER', '轉帳必須指定兩個不同帳戶'));
       if (!finite(e.amountCents) || !integer(e.amountCents)) errors.push(error(`${p}.amountCents`, 'INVALID_MONEY', '金額必須是有限整數分'));
+      if (tooLarge(e.amountCents)) errors.push(tooLargeError(`${p}.amountCents`));
+      if (tooLarge(e.feeCents)) errors.push(tooLargeError(`${p}.feeCents`));
       if (e.feeCents !== undefined && e.feeCents !== null && (e.type !== 'expense' || !integer(e.feeCents) || e.feeCents < 0)) errors.push(error(`${p}.feeCents`, 'INVALID_FEE', '手續費只能記在支出，且必須是非負整數分'));
       if (!currencies.has(e.currency || 'TWD')) errors.push(error(`${p}.currency`, 'INVALID_CURRENCY', '不支援此幣別'));
       if ((e.currency || 'TWD') !== 'TWD' && (!finite(e.rateToTWD) || e.rateToTWD <= 0)) errors.push(error(`${p}.rateToTWD`, 'INVALID_RATE', '外幣匯率必須大於 0'));
@@ -102,7 +111,9 @@ const Validation = (() => {
     if (!s || typeof s !== 'object') return { valid: false, errors: [error(path, 'INVALID_SCENARIO', '情境必須是物件')], warnings: [] };
     if (typeof s.scenarioId !== 'string' || !s.scenarioId) errors.push(error(`${path}.scenarioId`, 'MISSING_ID', '情境缺少 scenarioId'));
     if (s.calcType !== undefined && !['items', 'periods', 'retirement_fund', 'fire'].includes(s.calcType)) errors.push(error(path + '.calcType', 'INVALID_TYPE', 'Unsupported scenario type'));
+    if (Array.isArray(s.items) && s.items.length > LIMITS.maxScenarioItems) errors.push(tooManyError(`${path}.items`, 'TOO_MANY_ITEMS', LIMITS.maxScenarioItems));
     if (Array.isArray(s.items)) s.items.forEach((item, i) => {
+      if (tooLarge(item?.amountCents)) errors.push(tooLargeError(`${path}.items[${i}].amountCents`));
       if (!item || typeof item.label !== "string" || !item.label.trim() || !["cost", "discount"].includes(item.kind || "cost") || !finite(item.amountCents) || !integer(item.amountCents) || item.amountCents < 0) errors.push(error(path + ".items[" + i + "]", "INVALID_ITEM", "項目必須包含名稱、類型與非負整數分金額"));
     });
     if (s.trip !== undefined) {
@@ -134,6 +145,7 @@ const Validation = (() => {
     if (s.calcType === 'periods') {
       if (!Array.isArray(s.itemTemplate) || !Array.isArray(s.periods)) errors.push(error(path, 'INVALID_PERIODS', '期別情境缺少範本或期別陣列'));
       if (Array.isArray(s.itemTemplate)) s.itemTemplate.forEach((item, i) => {
+        if (tooLarge(item?.amountCents)) errors.push(tooLargeError(`${path}.itemTemplate[${i}].amountCents`));
         if (!item || typeof item.label !== "string" || !item.label.trim() || !['cost', 'discount'].includes(item.kind || 'cost') || !finite(item.amountCents) || !integer(item.amountCents) || item.amountCents < 0) errors.push(error(`${path}.itemTemplate[${i}]`, "INVALID_ITEM", "期別項目必須包含名稱、類型與非負整數分金額"));
       });
       if (s.repayment) {
@@ -201,10 +213,14 @@ const Validation = (() => {
     const errors = [];
     if (!s || typeof s !== 'object') return { valid: false, errors: [error('', 'INVALID_WAGE', '工時情境必須是物件')], warnings: [] };
     if (!finite(s.targetAmountCents) || s.targetAmountCents < 0) errors.push(error('targetAmountCents', 'INVALID_MONEY', '目標金額必須為非負有限數字'));
+    else if (tooLarge(s.targetAmountCents)) errors.push(tooLargeError('targetAmountCents'));
     if (!finite(s.baseRateCentsPerHour) || s.baseRateCentsPerHour <= 0) errors.push(error('baseRateCentsPerHour', 'INVALID_RATE', '時薪必須大於 0'));
     if (!currencies.has(s.currency || 'TWD')) errors.push(error('currency', 'INVALID_CURRENCY', '不支援此幣別'));
     if ((s.currency || 'TWD') !== 'TWD' && (!finite(s.rateToTWD) || s.rateToTWD <= 0)) errors.push(error('rateToTWD', 'INVALID_RATE', '外幣匯率必須大於 0'));
-    if (!Array.isArray(s.conversionChain) || s.conversionChain.some(x => !finite(x.factor) || x.factor <= 0)) errors.push(error('conversionChain', 'INVALID_CHAIN', '換算鏈的每個係數都必須大於 0'));
+    // 換算一律是除法（money.js calcWageReverseChain）；op 只接受 divide，元素必須是物件，載入舊檔時才不會在讀 factor 時丟錯
+    const badChain = (chain) => !Array.isArray(chain) || chain.length > 20 || chain.some(x => !x || typeof x !== 'object' || !finite(x.factor) || x.factor <= 0 || ![undefined, 'divide'].includes(x.op));
+    if (badChain(s.conversionChain)) errors.push(error('conversionChain', 'INVALID_CHAIN', '換算鏈的每個係數都必須大於 0'));
+    if (s.altChain !== undefined && s.altChain !== null && badChain(s.altChain)) errors.push(error('altChain', 'INVALID_CHAIN', '備用換算鏈的每個係數都必須大於 0'));
     if (s.grossMonthlySalaryCents !== undefined && (!finite(s.grossMonthlySalaryCents) || s.grossMonthlySalaryCents <= 0)) errors.push(error('grossMonthlySalaryCents', 'INVALID_MONEY', '月總工資必須大於 0'));
     if (s.monthlyWorkHours !== undefined && (!finite(s.monthlyWorkHours) || s.monthlyWorkHours <= 0)) errors.push(error('monthlyWorkHours', 'INVALID_HOURS', '月工時必須大於 0'));
     return { valid: errors.length === 0, errors, warnings: [] };
@@ -212,12 +228,14 @@ const Validation = (() => {
   const validateRecurringFlows = (flows) => {
     const errors = [], ids = new Set();
     if (!Array.isArray(flows)) return { valid: false, errors: [error('recurringCashFlows', 'INVALID_RECURRING', '固定出入帳必須是陣列')], warnings: [] };
+    if (flows.length > LIMITS.maxRecurringFlows) errors.push(tooManyError('recurringCashFlows', 'TOO_MANY_ITEMS', LIMITS.maxRecurringFlows));
     flows.forEach((f, i) => {
       const p = `recurringCashFlows[${i}]`;
       if (!f || typeof f !== 'object') { errors.push(error(p, 'INVALID_FLOW', '固定項目必須是物件')); return; }
       if (typeof f.id !== 'string' || !f.id || ids.has(f.id)) errors.push(error(`${p}.id`, 'INVALID_ID', '固定項目 ID 不可空白或重複')); else ids.add(f.id);
       if (!['income', 'expense', 'saving'].includes(f.type)) errors.push(error(`${p}.type`, 'INVALID_TYPE', '固定項目只能是收入、支出或儲蓄'));
       if (!integer(f.amountCents) || f.amountCents < 0) errors.push(error(`${p}.amountCents`, 'INVALID_MONEY', '固定金額必須是非負整數分'));
+      else if (tooLarge(f.amountCents)) errors.push(tooLargeError(`${p}.amountCents`));
       if (f.feeCents !== undefined && f.feeCents !== null && (f.type !== 'expense' || !integer(f.feeCents) || f.feeCents < 0)) errors.push(error(`${p}.feeCents`, 'INVALID_FEE', '手續費只能記在固定支出，且必須是非負整數分'));
       if (!integer(f.dayOfMonth) || f.dayOfMonth < 1 || f.dayOfMonth > 31) errors.push(error(`${p}.dayOfMonth`, 'INVALID_DAY', '固定日期須介於 1–31 日'));
       if (f.type === 'income') {
@@ -342,6 +360,29 @@ const Validation = (() => {
       if (!other) return;
       f.fromAccountId = other; f.active = false; f.repairNote = '轉出與轉入原本是同一個帳戶，已暫停；請確認轉出帳戶後再勾選啟用'; repaired++;
     });
+    // 工時反推：壞欄位逐一換回預設（WAGE_REVERSE_SCENARIO 在 config.js），不讓整份工作區被拒
+    const wage = data.wageReverseScenario;
+    if (wage && typeof wage === 'object' && typeof WAGE_REVERSE_SCENARIO !== 'undefined') repairFields(wage, WAGE_REVERSE_SCENARIO, validateWage(wage).errors);
+    // 未列管的設定欄位（保費費率、個人基準、分類、介面狀態）：型別或範圍不對就換回預設
+    if (defaults) {
+      const c = data.config;
+      const reset = (key) => { c[key] = structuredClone(defaults[key]); repaired++; };
+      const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+      if (c.ui !== undefined && !isObj(c.ui)) reset('ui');
+      if (c.categories !== undefined && (!Array.isArray(c.categories) || c.categories.some(x => typeof x !== 'string' || !x.trim()))) reset('categories');
+      if (c.insuranceRates !== undefined && !isObj(c.insuranceRates)) reset('insuranceRates');
+      else if (c.insuranceRates) repairFields(c.insuranceRates, defaults.insuranceRates, Object.keys(defaults.insuranceRates)
+        .filter(k => !(finite(c.insuranceRates[k]) && c.insuranceRates[k] >= 0 && c.insuranceRates[k] <= 1)).map(path => ({ path })));
+      if (c.personalBaseline !== undefined && !isObj(c.personalBaseline)) reset('personalBaseline');
+      else if (c.personalBaseline) {
+        const b = c.personalBaseline;
+        const bad = [];
+        if (!integer(b.currentAge) || b.currentAge < 0 || b.currentAge > 120) bad.push('currentAge');
+        if (b.birthYear !== undefined && (!integer(b.birthYear) || b.birthYear < 1900 || b.birthYear > MAX_YEAR)) bad.push('birthYear');
+        if (!integer(b.monthlySavingsCapacityCents) || tooLarge(b.monthlySavingsCapacityCents)) bad.push('monthlySavingsCapacityCents');
+        repairFields(b, defaults.personalBaseline, bad.map(path => ({ path })));
+      }
+    }
     const rates = data.config.inflationRates;
     if (rates && typeof rates === 'object') Object.keys(rates).forEach((key) => {
       if (validRate(rates[key])) return;
@@ -358,5 +399,5 @@ const Validation = (() => {
     return { valid: true, errors: [], warnings: [] };
   };
 
-  return { finite, isValidDate, isValidMonth, normalizeScenario, validateQuickPlan, validateLedger, validateScenario, validateScenarios, validateWage, validateRecurringFlows, validateWorkspace, repairWorkspace, validateImported };
+  return { LIMITS, finite, isValidDate, isValidMonth, normalizeScenario, validateQuickPlan, validateLedger, validateScenario, validateScenarios, validateWage, validateRecurringFlows, validateWorkspace, repairWorkspace, validateImported };
 })();
