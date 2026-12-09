@@ -93,12 +93,16 @@ try {
   //    2026-10-20: mortgage / student-loan fields snapped back to defaults because a helper replaced
   //    the settings object the inputs were bound to; a JS-only value change would not have caught it.
   // fields are found by their label: an edit can add or remove other fields and shift positions
+  // a field is only focusable when every enclosing <details> is open: the ledger wraps #personal-settings in a
+  // collapsed section, so opening only the inner ones left every income input unfocusable
+  const openAncestors = `for (let d = x.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;`;
+  const openSettings = `document.querySelectorAll('#panel-ledger details').forEach(d => d.open = true)`;
   const labelOf = `(x) => (x.closest('.field')?.querySelector('label')?.textContent || x.closest('tr')?.querySelector('input[type=text]')?.value || '?').trim()`;
   const fields = `(() => { const seen = {}; return [...document.querySelectorAll('#estimator-body input[type=number]')].map(x => { const l = (${labelOf})(x); seen[l] = (seen[l] || 0) + 1; x.dataset.probeKey = l + '#' + seen[l]; return x; }); })()`;
   const byKey = (k) => `(${fields}).find(x => x.dataset.probeKey === ${JSON.stringify(k)})`;
   const pickScenario = (id) => evaluate(`(() => { const s = document.querySelector('#scenario-select'); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const typeInto = async (index, text, { enter = true } = {}) => {
-    const ok = await evaluate(`(() => { const x = ${typeof index === 'string' ? byKey(index) : `${fields}[${index}]`}; if (!x || x.disabled || x.offsetParent === null) return false; x.closest('details')?.setAttribute('open', ''); x.focus(); x.select(); return document.activeElement === x; })()`);
+    const ok = await evaluate(`(() => { const x = ${typeof index === 'string' ? byKey(index) : `${fields}[${index}]`}; if (!x || x.disabled || x.offsetParent === null) return false; ${openAncestors} x.focus(); x.select(); return document.activeElement === x; })()`);
     if (!ok) return false;
     await send('Input.insertText', { text });
     if (enter) {
@@ -159,16 +163,16 @@ try {
   await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify(withFlow))}); true`);
   events.length = 0;
   await go(`${base}/index.html`);
-  await evaluate(`document.querySelector('[data-tab=ledger]').click(); document.querySelector('[data-view-mode=detailed]')?.click(); document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); true`);
+  await evaluate(`document.querySelector('[data-tab=ledger]').click(); document.querySelector('[data-view-mode=detailed]')?.click(); ${openSettings}; true`);
   const savedFlows = () => evaluate(`JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config.recurringCashFlows`);
   const migrated = await evaluate(`(() => { const c = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config; return { multipliers: 'inflationMultipliers' in c, accounts: 'accounts' in c, limits: 'budgetLimitsCents' in c, labor: c.insuranceRates.laborInsuranceRate, note: 'note' in c.insuranceRates, tw: c.inflationRates?.TW, legacyRate: 'inflationAnnualRate' in (c.quickPlan || {}) }; })()`);
   check('legacy config fields migrated on load', migrated && !migrated.multipliers && !migrated.accounts && !migrated.limits && !migrated.note && !migrated.legacyRate && migrated.labor === 0.125 && migrated.tw === 0.025, JSON.stringify(migrated));
   const legacyText = await evaluate(`document.querySelector('#personal-settings .flow-card .income-formula')?.textContent || ''`);
   check('legacy monthly income still shown as monthly salary', legacyText.includes('33,000') && legacyText.includes('160'), legacyText);
   const incomeInput = (card, label) => `[...document.querySelectorAll('#personal-settings .flow-card')][${card}]?.querySelector('.field input[data-probe=${JSON.stringify(label)}]')`;
-  const tagInputs = `document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); document.querySelectorAll('#personal-settings .field').forEach(f => { const i = f.querySelector('input'); if (i) i.dataset.probe = f.querySelector('label').textContent.trim(); })`;
+  const tagInputs = `${openSettings}; document.querySelectorAll('#personal-settings .field').forEach(f => { const i = f.querySelector('input'); if (i) i.dataset.probe = f.querySelector('label').textContent.trim(); })`;
   const typeIncome = async (card, label, text) => {
-    const ok = await evaluate(`(() => { ${tagInputs}; const x = ${incomeInput(card, label)}; if (!x) return false; x.closest('details')?.setAttribute('open', ''); x.focus(); x.select(); return document.activeElement === x; })()`);
+    const ok = await evaluate(`(() => { ${tagInputs}; const x = ${incomeInput(card, label)}; if (!x) return false; ${openAncestors} x.focus(); x.select(); return document.activeElement === x; })()`);
     if (!ok) return false;
     await send('Input.insertText', { text });
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
@@ -193,7 +197,7 @@ try {
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');
   await evaluate(`(() => { const card = [...document.querySelectorAll('#personal-settings .flow-card')][3]; const s = [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent === '繳租方式').querySelector('select'); s.value = '6'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
-  await evaluate(`(() => { const card = [...document.querySelectorAll('#personal-settings .flow-card')][3]; const d = [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent === '簽約起租日').querySelector('input'); d.value = '2026-01-15'; d.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await evaluate(`(() => { const card = [...document.querySelectorAll('#personal-settings .flow-card')][3]; const d = [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent.startsWith('簽約起租日')).querySelector('input'); d.value = '2026-01-15'; d.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   flows = await savedFlows();
   const rentSummary = await evaluate(`[...document.querySelectorAll('#personal-settings .flow-card')][3]?.querySelector('summary').textContent || ''`);
   check('semiannual rent: monthly 8,000, next payment 48,000 on the 15th', typedRent && flows[3]?.amountCents === 800000 && flows[3]?.dayOfMonth === 15 && rentSummary.includes('每半年繳') && rentSummary.includes('48,000'), rentSummary);
@@ -207,13 +211,13 @@ try {
   // any fixed expense can pick a pay cycle like rent: quarterly → 3 × monthly posted only in payment months
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent === '＋新增固定支出').click(); true`);
   const typedFixed = await typeIncome(4, '每月金額（元）', '1000');
-  await evaluate(`(() => { document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); const card = [...document.querySelectorAll('#personal-settings .flow-card')][4]; const s = [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent === '繳款方式').querySelector('select'); s.value = '3'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await evaluate(`(() => { ${openSettings}; const card = [...document.querySelectorAll('#personal-settings .flow-card')][4]; const s = [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent === '繳款方式').querySelector('select'); s.value = '3'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const nowYm = await evaluate(`(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })()`);
   const afterCycle = await evaluate(`JSON.parse(localStorage.getItem('finance-tools.workspace.v1'))`);
   const fixedFlow = afterCycle.config.recurringCashFlows[4];
   const fixedEntry = afterCycle.ledger.entries.find(x => x.id === `recurring-${fixedFlow?.id}-${nowYm}`);
   await go(`${base}/index.html`);
-  const fixedSummary = await evaluate(`(() => { document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); const card = [...document.querySelectorAll('#personal-settings .flow-card')][4]; return { tag: card?.querySelector('summary').textContent || '', cycle: [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent === '繳款方式')?.querySelector('select').value }; })()`);
+  const fixedSummary = await evaluate(`(() => { ${openSettings}; const card = [...document.querySelectorAll('#personal-settings .flow-card')][4]; return { tag: card?.querySelector('summary').textContent || '', cycle: [...card.querySelectorAll('.field')].find(f => f.querySelector('label').textContent === '繳款方式')?.querySelector('select').value }; })()`);
   check('quarterly fixed expense: monthly 1,000, posts 3,000 this month, survives reload', typedFixed && fixedFlow?.amountCents === 100000 && fixedFlow?.payCycleMonths === 3 && fixedFlow?.payStartMonth === nowYm && fixedEntry?.amountCents === -300000 && fixedSummary.cycle === '3' && fixedSummary.tag.includes('每季扣款') && fixedSummary.tag.includes('3,000'), JSON.stringify({ fixedFlow, fixedEntry, fixedSummary }));
   // home health form takes 必要支出 from fixed expenses marked essential; summary cards add up from one plan
   const home = await evaluate(`(() => {
@@ -250,7 +254,7 @@ try {
   const savingPick = await evaluate(`JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config.dashboard.savingAccountId`);
   check('必備分配帳戶 lists every purpose incl. 緩衝預備金, and the pick is saved', ['固定支出', '生活費', '緊急預備金', '緩衝預備金'].every(x => pickers.includes(x)) && savingPick === 'probe-1', JSON.stringify({ pickers, savingPick }));
   // turning a fixed item off mid-month removes its projected entry for this month; turning it back on restores it
-  const toggleFixed = () => evaluate(`(() => { document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); const card = [...document.querySelectorAll('#personal-settings .flow-card')][4]; const box = [...card.querySelectorAll('label')].find(l => l.textContent.trim() === '啟用').querySelector('input'); box.click(); return true; })()`);
+  const toggleFixed = () => evaluate(`(() => { ${openSettings}; const card = [...document.querySelectorAll('#personal-settings .flow-card')][4]; const box = [...card.querySelectorAll('label')].find(l => l.textContent.trim() === '啟用').querySelector('input'); box.click(); return true; })()`);
   const hasFixedEntry = () => evaluate(`JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.some(e => e.id === ${JSON.stringify(`recurring-${fixedFlow?.id}-${nowYm}`)})`);
   await toggleFixed();
   const goneWhenOff = !(await hasFixedEntry());
@@ -258,17 +262,17 @@ try {
   check('disabling a fixed item drops only its projected entry this month; re-enabling restores it', goneWhenOff && (await hasFixedEntry()));
   // custom account nature + turning off 連動固定收支 drops every fixed item on that account from the totals
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent === '＋自訂性質').click(); true`);
-  const typedNature = await evaluate(`(() => { document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); const i = [...document.querySelectorAll('#personal-settings .field')].find(f => f.querySelector('label').textContent === '性質名稱')?.querySelector('input'); if (!i) return false; i.value = '旅遊基金'; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const typedNature = await evaluate(`(() => { ${openSettings}; const i = [...document.querySelectorAll('#personal-settings .field')].find(f => f.querySelector('label').textContent === '性質名稱')?.querySelector('input'); if (!i) return false; i.value = '旅遊基金'; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const natureOffered = await evaluate(`[...document.querySelectorAll('#personal-settings .account-row select option')].some(o => o.textContent === '旅遊基金')`);
   check('custom account nature appears in the nature menu', typedNature && natureOffered);
-  await evaluate(`(() => { document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); const box = [...document.querySelectorAll('#personal-settings .account-row label')].find(l => l.textContent.includes('連動固定收支')).querySelector('input'); box.click(); return true; })()`);
+  await evaluate(`(() => { ${openSettings}; const box = [...document.querySelectorAll('#personal-settings .account-row label')].find(l => l.textContent.includes('連動固定收支')).querySelector('input'); box.click(); return true; })()`);
   await sleep(150);
   const unlinked = await evaluate(`({ warn: document.querySelectorAll('#personal-settings .flow-tag.warn').length, income: [...document.querySelectorAll('#personal-settings .summary-block')].find(b => b.textContent.includes('每月固定收入'))?.textContent || '' })`);
   check('unlinked account: its fixed items marked and excluded from totals', unlinked.warn === 5 && unlinked.income.includes('0元') && !unlinked.income.includes('31,'), JSON.stringify(unlinked));
   const incomeErrs = events.filter((e) => e.method === 'Runtime.exceptionThrown').map((e) => e.params.exceptionDetails.exception?.description?.split('\n')[0]);
   check('no page exceptions or dialogs while editing income cards', incomeErrs.length === 0 && dialogs.length === 0, [...incomeErrs, ...dialogs].join(' | '));
   if (process.env.SHOT_DIR) {
-    await evaluate(`document.querySelector('[data-tab=ledger]').click(); document.querySelectorAll('#personal-settings details').forEach(d => d.open = true); document.querySelectorAll('#personal-settings .income-card')[1]?.scrollIntoView(); true`);
+    await evaluate(`document.querySelector('[data-tab=ledger]').click(); ${openSettings}; document.querySelectorAll('#personal-settings .income-card')[1]?.scrollIntoView(); true`);
     await send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 2400, deviceScaleFactor: 1, mobile: false });
     const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     fs.writeFileSync(path.join(process.env.SHOT_DIR, 'income-cards.png'), Buffer.from(shot.data, 'base64'));
