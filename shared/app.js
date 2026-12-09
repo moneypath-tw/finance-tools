@@ -1229,11 +1229,6 @@ const App = (() => {
     // 固定扣款帳戶檢核（只提醒、不擋）：每個有本期扣款的帳戶一列；需要的錢與缺額取自 transferPlan，不另算
     const debitChecks = savingsHealth.facts.noData ? [] : progress.transfers.checks;
     const actions = [...accountWarnings, ...verdict.fixes, ...flagged.filter(s => !s.status.transfer).map(s => s.status.action).filter(Boolean), ...goalRisks, ...habitsView.actions].slice(0, 3);
-    // 每期固定的轉帳計畫：各帳戶分配額＋留在薪資帳戶的錢＝已分配的收入
-    const standingPlan = [
-      ...progress.transfers.transfers.filter(t => !t.stay).map(t => `轉 ${Money.formatTWD(t.plannedCents)} 到${accountName(t.accountId)}（${t.purposes.join('、')}）`),
-      progress.transfers.stayCents > 0 ? `留 ${Money.formatTWD(progress.transfers.stayCents)} 在${sourceName || '薪資入帳帳戶'}` : null
-    ].filter(Boolean);
     // 生活費建議值（livingEstimate：核對推算優先，否則逐筆帳目中位數），按下才寫入預算
     const living = livingEstimate(recurring, spendAccounts.ids, savingsHealth.facts.cycle.payday, savingsHealth);
     // 各固定支出扣款帳戶的最低餘額（每月預存＋緩衝），與轉帳指示、分配表同一份 Planning.fixedReserve

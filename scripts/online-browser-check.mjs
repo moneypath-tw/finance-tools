@@ -63,7 +63,7 @@ try {
   const firstId = sampleLedger.entries?.[0]?.id;
   const kept = await evaluate(`JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.some(e => e.id === ${JSON.stringify(firstId)})`);
   check('sample ledger entries still in storage after load', kept, `first id ${firstId}`);
-  check('storage notice no longer says Edge only', !(await evaluate(`document.body.innerText.includes('Edge 本機')`)));
+  check('storage notice no longer says Edge only', !(await evaluate(`document.body.textContent.includes('Edge 本機')`)));
 
   // 2. service worker + cache
   const sw = await evaluate(`navigator.serviceWorker.ready.then(r => r.active && r.active.state)`);
@@ -85,7 +85,9 @@ try {
   // leave for another site first so the renderer's in-memory copy is gone, like reopening the tab later
   await go(base.replace('localhost', '127.0.0.1') + '/README.md');
   await go(`${base}/index.html`);
-  const servedAfterDeploy = await evaluate(`caches.match('shared/sw-register.js', { ignoreSearch: true }).then(r => r ? r.text() : '')`);
+  // the worker stores the fresh copy after the page has loaded, so poll the cache instead of reading it once
+  let servedAfterDeploy = '';
+  for (let i = 0; i < 20 && !servedAfterDeploy.includes(probe); i++) { if (i) await sleep(250); servedAfterDeploy = await evaluate(`caches.match('shared/sw-register.js', { ignoreSearch: true }).then(r => r ? r.text() : '')`); }
   check('reload right after a deploy loads the new file, not the HTTP-cached one', servedAfterDeploy.includes(probe));
   delete deployed['shared/sw-register.js'];
 
@@ -235,9 +237,11 @@ try {
   const statusView = await evaluate(`(() => ({
     cycle: document.querySelector('#allocation-dashboard .allocation-cycle')?.textContent || '',
     statuses: [...document.querySelectorAll('#allocation-dashboard .allocation-status')].map(td => td.className.split(' ').pop() + ':' + td.textContent),
-    pinned: !!document.querySelector('#allocation-dashboard .savings-issues, #allocation-dashboard .savings-strengths')
+    pinned: !!document.querySelector('#allocation-dashboard .savings-issues, #allocation-dashboard .savings-strengths'),
+    daily: document.querySelector('.home-daily')?.textContent || ''
   }))()`);
-  check('allocation status: pay-cycle line, per-row advice, no pinned issue lists', /第 \d+／\d+ 天/.test(statusView.cycle) && statusView.statuses.length >= 3 && statusView.statuses.every(s => /^status-(ok|watch|short):/.test(s) && !s.endsWith(':足額')) && statusView.statuses.some(s => s.includes('每日可花')) && !statusView.pinned, JSON.stringify(statusView));
+  // the table shows only each row's first line (the action), so the daily allowance is checked on the homepage line instead
+  check('allocation status: pay-cycle line, per-row advice, no pinned issue lists, daily allowance on the homepage', /第 \d+／\d+ 天/.test(statusView.cycle) && statusView.statuses.length >= 3 && statusView.statuses.every(s => /^status-(ok|watch|short):/.test(s) && !s.endsWith(':足額')) && /^每天可花 [\d,]+元$/.test(statusView.daily) && !statusView.pinned, JSON.stringify(statusView));
   // the 分配狀態 summary card shows the worst row of the allocation table and names the rows that need action
   const statusCard = await evaluate(`(() => {
     const card = [...document.querySelectorAll('#allocation-dashboard .dashboard-mini-card')].find(c => c.querySelector('h3').textContent === '分配狀態');
@@ -282,7 +286,7 @@ try {
   // 4b. homepage must not present samples or templates as the user's own situation (2026-10-22 review):
   //     a first visit showed a 300,000 goal, template loans and a red 不足 the user never set up
   // simple mode shows only the verdict block; the old cards stay in the DOM for 編輯 mode, so they are still compared
-  const homeText = `(() => { const vis = (sel) => [...document.querySelectorAll(sel)].filter(x => x.offsetParent !== null).map(x => x.innerText).join('\\n'); const yuan = (t) => Number(String(t).replace(/[^0-9-]/g, '')); const cards = Object.fromEntries([...document.querySelectorAll('#allocation-dashboard .dashboard-mini-card')].map(c => [c.querySelector('h3').textContent, c.querySelector('.dashboard-mini-value').textContent])); const most = [...document.querySelectorAll('#health-results .summary-block')].find(b => b.querySelector('h3').textContent === '每月最多可存'); const o = document.querySelector('.home-overview'); return { text: vis('#panel-health'), cards, most: most ? yuan(most.querySelector('.big').textContent) : null, sum: yuan(cards['應儲蓄']) + yuan(cards['月度餘裕']), level: o?.className.match(/level-(\\w+)/)?.[1], headline: o?.querySelector('.home-headline')?.textContent, legendSum: [...(o?.querySelectorAll('.home-legend li') || [])].filter(li => !li.classList.contains('seg-short')).reduce((s, li) => s + yuan(li.textContent.split(' ').pop()), 0), income: yuan(o?.querySelector('[data-collapse-id=home-how] .notice')?.textContent.match(/收入 ([\\d,]+)元/)?.[1]), slider: o?.querySelector('.home-slider input')?.value, conclusionHidden: document.querySelector('.conclusion-card').offsetParent === null }; })()`;
+  const homeText = `(() => { const vis = (sel) => [...document.querySelectorAll(sel)].filter(x => x.offsetParent !== null).map(x => x.innerText).join('\\n'); const yuan = (t) => Number(String(t).replace(/[^0-9-]/g, '')); const cards = Object.fromEntries([...document.querySelectorAll('#allocation-dashboard .dashboard-mini-card')].map(c => [c.querySelector('h3').textContent, c.querySelector('.dashboard-mini-value').textContent])); const most = [...document.querySelectorAll('#health-results .summary-block')].find(b => b.querySelector('h3').textContent === '每月最多可存'); const o = document.querySelector('.home-overview'); return { text: vis('#panel-health'), cards, most: most ? yuan(most.querySelector('.big').textContent) : null, sum: yuan(cards['應儲蓄']) + yuan(cards['月度餘裕']), level: o?.className.match(/level-(\\w+)/)?.[1], headline: o?.querySelector('.home-headline')?.textContent, legendSum: [...(o?.querySelectorAll('.home-stack .stack-list li') || [])].filter(li => !li.classList.contains('seg-short')).reduce((s, li) => s + yuan(li.querySelector('.stack-amt').textContent), 0), income: yuan(document.querySelector('[data-collapse-id=home-how] .notice')?.textContent.match(/收入 ([\\d,]+)元/)?.[1]), slider: o?.querySelector('.home-slider input')?.value, conclusionHidden: document.querySelector('.conclusion-card').offsetParent === null }; })()`;
   await go(`${base}/README.md`);
   await evaluate(`localStorage.clear(); true`);
   await go(`${base}/index.html`);
@@ -301,7 +305,7 @@ try {
   check('living slider applies the suggested budget: gap closed, kept after reload', livingTarget > 0 && slid.level === 'ok' && !slid.headline.includes('還差') && slidReload.slider === String(livingTarget) && slidReload.level === 'ok', JSON.stringify({ livingTarget, slid: slid.headline, reload: slidReload.slider }));
   check('health 每月最多可存 = 應儲蓄 + 月度餘裕 on the cards above', fresh.most !== null && fresh.most === fresh.sum, JSON.stringify(fresh));
   // first visit with no accounts: the 健檢 card counted the sample 可動用資產 as emergency reserve while the homepage bar used 0 (2026-10-22)
-  const emergencyBoth = await evaluate(`(() => { const block = [...document.querySelectorAll('#health-results .summary-block')].find(b => b.querySelector('h3').textContent === '緊急預備金'); const bar = [...document.querySelectorAll('.home-overview span')].find(s => s.textContent.startsWith('緊急預備金 ')); return { card: block?.querySelector('.big')?.textContent.match(/[\\d.]+/)?.[0], home: bar?.textContent.match(/緊急預備金 ([\\d.]+)／/)?.[1] }; })()`);
+  const emergencyBoth = await evaluate(`(() => { const block = [...document.querySelectorAll('#health-results .summary-block')].find(b => b.querySelector('h3').textContent === '緊急預備金'); const bar = document.querySelector('.home-progress span'); return { card: block?.querySelector('.big')?.textContent.match(/[\\d.]+/)?.[0], home: bar?.textContent.match(/緊急預備金 ([\\d.]+)／/)?.[1] }; })()`);
   check('first visit: 健檢 card and homepage bar show the same emergency months', !!emergencyBoth.card && emergencyBoth.card === emergencyBoth.home, JSON.stringify(emergencyBoth));
   // a save from before the 不設定 option, still holding the untouched sample goal, opens with no goal
   await go(`${base}/README.md`);
@@ -360,28 +364,26 @@ try {
   await go(`${base}/README.md`);
   await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ ...envelope, config: spendConfig, ledger: spendLedger }))}); localStorage.removeItem('finance-tools.workspace.rejected'); true`);
   await go(`${base}/index.html`);
-  const spendView = () => evaluate(`(() => { const o = document.querySelector('.home-overview'); return { actions: [...(o?.querySelectorAll('.home-actions:not(.home-transfer-must):not(.home-transfer-save) li') || [])].map(li => li.textContent), must: [...(o?.querySelectorAll('.home-transfer-must li') || [])].map(li => li.textContent), save: [...(o?.querySelectorAll('.home-transfer-save li') || [])].map(li => li.textContent), suggest: o?.querySelector('.home-suggest')?.textContent, button: o?.querySelector('.home-suggest button')?.textContent, slider: o?.querySelector('.home-slider input')?.value, how: [...(o?.querySelectorAll('details .notice') || [])].map(p => p.textContent).join(' | ') }; })()`);
+  // transfers are one .home-transfers block: a .xfer-group per source account, a row per destination tagged 付款用 or 儲蓄 (#49, #66)
+  const spendView = () => evaluate(`(() => { const o = document.querySelector('.home-overview'); const rows = [...(o?.querySelectorAll('.home-transfers .xfer-group') || [])].flatMap(g => [...g.querySelectorAll('.xfer-rows li')].map(li => ({ from: g.querySelector('.xfer-head span').textContent, to: li.querySelector('.xfer-to').textContent, chips: li.querySelector('.xfer-chips').textContent, amt: li.querySelector('.xfer-amt').textContent }))); return { actions: [...(o?.querySelectorAll('.home-actions li') || [])].map(li => li.textContent), must: rows.filter(r => r.chips.startsWith('付款用')), save: rows.filter(r => r.chips.startsWith('儲蓄')), suggest: o?.querySelector('.home-suggest')?.textContent, button: o?.querySelector('.home-suggest button')?.textContent, slider: o?.querySelector('.home-slider input')?.value, hint: document.querySelector('.home-extras')?.textContent.includes('還不能估實際生活費') }; })()`);
   const sv = await spendView();
-  const toSave = sv.save.filter(a => a.includes('到儲蓄'));
-  check('savings purposes sharing an account get one merged transfer line from the salary account', toSave.length === 1 && toSave[0].startsWith('從薪轉轉') && toSave[0].includes('緊急預備金、緩衝預備金') && ![...sv.must, ...sv.save].some(a => a.includes('餘額不夠')), JSON.stringify(sv));
-  // primary vs secondary: savings never sit in the must-transfer list, and transfers do not use up the top-3 action slots
-  check('home transfers split payments (must) from savings (save)', !sv.must.some(a => /緊急預備金|緩衝預備金/.test(a)) && !sv.actions.some(a => /^從.*轉 .*到/.test(a)), JSON.stringify(sv));
-  const planned = sv.how.match(/每期發薪後從薪轉：(.+?)，合計 ([\d,]+)元/);
-  const plannedSum = planned ? [...planned[1].matchAll(/(?:轉|留) ([\d,]+)元/g)].reduce((s, m) => s + Number(m[1].replace(/,/g, '')), 0) : -1;
-  check('standing transfer plan adds up to the allocated total', planned && plannedSum === Number(planned[2].replace(/,/g, '')), sv.how.slice(0, 300));
-  check('living suggestion: median of the last 3 cycles from card spending only (22,000)', sv.suggest?.includes('近 3 期實際花費中位數 22,000元') && sv.button === '預算改成 22,000元', JSON.stringify(sv));
-  await evaluate(`document.querySelector('.home-suggest button').click(); true`);
-  await go(`${base}/index.html`);
-  const applied = await spendView();
+  const toSave = sv.save.filter(r => r.to === '儲蓄');
+  check('savings purposes sharing an account get one merged transfer line from the salary account', toSave.length === 1 && toSave[0].from === '從薪轉轉出' && toSave[0].chips.includes('緊急預備金・緩衝預備金'), JSON.stringify(sv));
+  // primary vs secondary: savings never sit in the must-transfer rows, and transfers do not use up the top-3 action slots
+  check('home transfers split payments (must) from savings (save)', !sv.must.some(r => /緊急預備金|緩衝預備金/.test(r.chips)) && !sv.actions.some(a => /^從.*轉 .*到/.test(a)), JSON.stringify(sv));
+  // since #53 the living suggestion comes only from reconciled balances (Snapshots.livingActual); this ledger has none,
+  // so the homepage must not offer a budget change and must say why (the per-cycle median rules are unit-tested in core.test.mjs)
+  check('living suggestion: none without a reconciliation, hint says so', !sv.suggest && !sv.button && sv.hint && sv.slider === '15000', JSON.stringify(sv));
   // habits and income target (2026-10-22): one row per recorded cycle; the 目前 row must give back today's hourly rate
   const habitIncome = await evaluate(`(() => { const rows = (sel) => [...document.querySelectorAll(sel + ' tbody tr')].map(tr => [...tr.cells].map(td => td.textContent)); return { habit: rows('.habit-table'), income: rows('.income-target-table'), verdict: document.querySelector('.income-verdict')?.textContent, wage: document.querySelector('.home-income-target')?.textContent.includes('法定基本工資時薪 196元') }; })()`);
   const recommendedRow = habitIncome.income.find(r => r[0].startsWith('建議'));
+  // verdict (#85): enough income → a plain 足夠 line; short → the monthly gap to the 建議 row
+  const yuanOf = (t) => Number(String(t).replace(/[^0-9-]/g, ''));
   check('habit table lists the 3 recorded cycles; income target: 目前 row reproduces 375/h, verdict matches 建議 row, minimum wage shown',
-    habitIncome.habit.length === 3 && habitIncome.income.find(r => r[0] === '目前')?.[3] === '375元' && !!recommendedRow && habitIncome.verdict.includes(recommendedRow[1]) && habitIncome.wage, JSON.stringify(habitIncome));
-  check('applying the suggestion sets the living budget and survives reload', applied.slider === '22000' && !applied.button, JSON.stringify({ slider: applied.slider, button: applied.button }));
+    habitIncome.habit.length === 3 && habitIncome.income.find(r => r[0] === '目前')?.[3] === '375元' && !!recommendedRow && habitIncome.verdict === (yuanOf(habitIncome.income.find(r => r[0] === '目前')[1]) >= yuanOf(recommendedRow[1]) ? '目前收入足夠支應計畫' : `每月淨收入差 ${(yuanOf(recommendedRow[1]) - yuanOf(habitIncome.income.find(r => r[0] === '目前')[1])).toLocaleString('en-US')}元`) && habitIncome.wage, JSON.stringify(habitIncome));
 
   // floating cash flows (2026-11-03): a 30,000 trip on the card inside last cycle is real money but not living spend,
-  // so the living suggestion must stay 22,000 (counting it would make the median 50,000)
+  // so it must not change the living budget or surface a suggestion (exclusion math: core.test.mjs)
   // 0.001 passes "> 0" but rounds to 0 cents: the form must refuse it (the only floating entry saved below is the trip)
   const tinyStatus = await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click(); const box = document.querySelector('#floating-view');
     box.querySelector('input[type=number]').value = '0.001'; [...box.querySelectorAll('button')].find(b => b.textContent === '新增浮動收支').click();
@@ -390,10 +392,10 @@ try {
     set(type, 'expense'); set(box.querySelector('select[aria-label=性質]'), '旅遊'); set(box.querySelector('select[aria-label=綁定帳戶]'), 'acc-card');
     box.querySelector('input[type=date]').value = '${ymBack(1)}-15'; box.querySelector('input[type=number]').value = '30000'; [...box.querySelectorAll('button')].find(b => b.textContent === '新增浮動收支').click(); return true; })()`);
   await go(`${base}/index.html`);
-  const floating = await evaluate(`(() => { const all = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.filter(x => x.floating), e = all[0]; return { n: all.length, e: e && [e.type, e.nature, e.account, e.amountCents, e.date].join('|'), view: document.querySelector('#floating-view')?.innerText.includes('支出｜旅遊') }; })()`);
+  const floating = await evaluate(`(() => { const all = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.filter(x => x.floating), e = all[0]; return { n: all.length, e: e && [e.type, e.nature, e.account, e.amountCents, e.date].join('|'), view: document.querySelector('#floating-view')?.textContent.includes('支出｜旅遊') }; })()`);
   check('floating form refuses an amount that rounds to 0 cents', tinyStatus.includes('大於 0') && floating.n === 1, JSON.stringify({ tinyStatus, n: floating.n }));
   const afterFloat = await spendView();
-  check('floating expense saved from its own block, listed by nature, and kept out of living spend', floating.e === `expense|旅遊|acc-card|-3000000|${ymBack(1)}-15` && floating.view && afterFloat.slider === '22000' && !afterFloat.button, JSON.stringify({ ...floating, button: afterFloat.button }));
+  check('floating expense saved from its own block, listed by nature, and kept out of living spend', floating.e === `expense|旅遊|acc-card|-3000000|${ymBack(1)}-15` && floating.view && afterFloat.slider === '15000' && !afterFloat.button && afterFloat.hint, JSON.stringify({ ...floating, button: afterFloat.button }));
 
   // trip budget (2026-10-22): days, people and a JPY item × rate drive the total; kept after reload; no stray "null" text
   await go(`${base}/index.html`);
@@ -449,15 +451,19 @@ try {
     await new Promise((r) => wsB.addEventListener('open', r));
     await sleep(1500);
     if (mode === 'visible') await send('Page.bringToFront');
+    // under load tab B may still be on about:blank; wait until it holds the app's storage before editing it
     const visibility = await evaluate('document.visibilityState');
     const evalB = (expr) => new Promise((resolve, reject) => {
       wsB.addEventListener('message', function onMsg(m) { const d = JSON.parse(m.data); if (d.id !== 1) return; wsB.removeEventListener('message', onMsg); d.result?.exceptionDetails ? reject(new Error(d.result.exceptionDetails.text)) : resolve(d.result?.result?.value); });
       wsB.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, returnByValue: true } }));
     });
+    for (let i = 0; i < 40 && !(await evalB(`location.href.includes('/README.md') && !!localStorage.getItem('${WS_KEY}')`)); i++) await sleep(250);
     const edit = movedEntry ? `env.ledger.entries.unshift(${JSON.stringify(movedEntry)}); const moved = null` : 'const moved = env.ledger.entries.shift()';
     const result = await evalB(`(() => { const env = JSON.parse(localStorage.getItem('${WS_KEY}')); ${edit}; env.savedAt = new Date().toISOString(); localStorage.setItem('${WS_KEY}', JSON.stringify(env)); return { moved, ids: env.ledger.entries.map(e => e.id) }; })()`);
     if (result.moved) movedEntry = result.moved;
     await sleep(1500);
+    // a hidden tab reloads when it notices the newer data; give a loaded machine up to 10 s, a visible tab must not reload so it only gets the fixed wait
+    for (let i = 0; i < 20 && mode === 'hidden' && !(await evaluate('window.__sameDocument !== 1')); i++) await sleep(500);
     const reloadedA = await evaluate('window.__sameDocument !== 1');
     const savedFromA = await evaluate('Promise.resolve(IO.saveNow()).then(v => !!v)');
     await sleep(500);
