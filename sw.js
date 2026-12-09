@@ -38,7 +38,8 @@ self.addEventListener('fetch', (event) => {
     .then((response) => {
       if (response.ok && response.type === 'basic') {
         const copy = response.clone();
-        caches.open(CACHE).then((cache) => cache.put(request, copy));
+        // waitUntil keeps the worker alive until the copy is stored; otherwise it can be stopped first and the offline cache stays one deploy behind
+        event.waitUntil(caches.open(CACHE).then((cache) => cache.put(request, copy)));
       }
       return response;
     })

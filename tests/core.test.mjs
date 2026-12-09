@@ -2393,3 +2393,9 @@ test('核對表單：新帳戶的期初欄位存進 openings，只給沒有紀�
   assert.match(src, /openingInputs\[a\.id\] = el\('input'/);
   assert.match(src, /\{ openings \} : \{\}/);
 });
+
+// 更新快取的 cache.put 必須交給 waitUntil：否則 service worker 可能在寫完前被結束，離線快取停在舊版（瀏覽器實測 3b 偶發失敗的根因）
+test('sw.js 的 fetch 處理把快取寫入交給 event.waitUntil', () => {
+  const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+  assert.match(sw, /event\.waitUntil\(caches\.open\(CACHE\)\.then\(\(cache\) => cache\.put\(request, copy\)\)\)/);
+});
