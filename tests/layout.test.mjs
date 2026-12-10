@@ -47,6 +47,12 @@ test('多欄寬表（逐期明細、收入目標）必須包在 .table-scroll：
   }
 });
 
+test('首頁「固定情境」表（目標狀態才出現）必須包在 .table-scroll：390px 實測寬 428 會被截掉「結果」欄', () => {
+  const app = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(app.includes(`el('div', { class: 'table-scroll editor-only' }, [el('table', { class: 'scenario-table' }`));
+  assert.ok(!app.includes(`noGoal ? empty() : el('table'`));
+});
+
 test('style.css has a prefers-reduced-motion rule that turns off transitions and animations', () => {
   const css = fs.readFileSync(path.join(root, 'shared/style.css'), 'utf8');
   const block = css.match(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\n\}/)?.[0] || '';

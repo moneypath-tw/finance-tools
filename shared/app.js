@@ -1493,10 +1493,10 @@ const App = (() => {
         el('div', { class: 'summary-block highlight editor-only' }, [el('h3', { text: '實質報酬假設' }), el('p', { class: 'mono big', text: pct(result.realAnnualReturnRate) }), el('p', { text: '由名目報酬扣除通膨影響' })])
       ]),
       noGoal ? empty() : el('h3', { class: 'editor-only', text: '固定情境' }),
-      noGoal ? empty() : el('table', { class: 'editor-only' }, [
+      noGoal ? empty() : el('div', { class: 'table-scroll editor-only' }, [el('table', { class: 'scenario-table' }, [
         el('thead', {}, [el('tr', {}, [el('th', { text: '情境' }), el('th', { text: '通膨後目標' }), el('th', { text: '扣緊急預備金後可用' }), el('th', { text: '每月所需' }), el('th', { text: '結果' })])]),
         el('tbody', {}, result.scenarios.map(s => el('tr', {}, [el('td', { text: s.label }), el('td', { class: 'mono', text: Money.formatTWD(s.futureGoalCents) }), el('td', { class: 'mono', text: Money.formatTWD(s.monthlyCapacityCents) }), el('td', { class: 'mono', text: Money.formatTWD(s.monthlyRequiredCents) }), el('td', { class: s.feasible ? '' : 'neg', text: s.feasible ? '可行' : '無法如期' })])))
-      ]),
+      ])]),
       el('h3', { text: '主要風險' }),
       result.risks.length ? el('ul', {}, result.risks.map(r => el('li', { class: r.severity === 'high' ? 'neg' : '', text: r.text }))) : el('p', { text: '目前固定檢查未發現高風險；仍須定期更新收入、支出與假設。' })
     );
