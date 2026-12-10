@@ -541,6 +541,38 @@ try {
     && JSON.stringify(afterUpdate.ledger) === JSON.stringify(beforeUpdate.ledger) && JSON.stringify(afterUpdate.config) === JSON.stringify(beforeUpdate.config), JSON.stringify({ cacheKeys, offlineAfterUpdate }));
   delete deployed['sw.js'];
 } catch (err) { check('red-team browser paths harness', false, err.message); }
+// own try again so a failure above cannot hide the phone-width result
+try {
+  // 7. phone width (390px): html{overflow-x:hidden} silently clips an unwrapped wide table, so check each table is
+  //    wrapped in .table-scroll or fits, and the page does not scroll sideways. A goal is set so the 固定情境 table renders.
+  await go(`${base}/README.md`);
+  const phoneLedger = JSON.parse(fs.readFileSync(path.join(root, 'sample-data/ledger.sample.json'), 'utf8'));
+  const phoneConfig = JSON.parse(fs.readFileSync(path.join(root, 'sample-data/config.sample.json'), 'utf8'));
+  phoneConfig.quickPlan = { ...(phoneConfig.quickPlan || {}), goalScenarioId: 'manual', goalAmountTodayCents: 1234500000, goalTargetMonth: '2030-06' };
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ schemaVersion: 1, savedAt: '2026-10-01T00:00:00.000Z', config: phoneConfig, ledger: phoneLedger }))}); true`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await go(`${base}/index.html`);
+  const phoneProbe = `(() => { document.querySelectorAll('details').forEach((x) => x.open = true); const vw = document.documentElement.clientWidth;
+    const unwrapped = [...document.querySelectorAll('table')].filter((t) => t.offsetParent && !t.closest('.table-scroll') && t.getBoundingClientRect().width > vw + 1).map((t) => t.className || 'table');
+    return { sw: document.documentElement.scrollWidth, vw, unwrapped, fixed: [...document.querySelectorAll('h3')].some((h) => h.textContent.includes('固定情境')) }; })()`;
+  const phone = [];
+  for (const mode of ['simple', 'detailed']) {
+    await evaluate(`document.querySelector('.view-mode-btn[data-view-mode=${mode}]').click(); true`);
+    for (const tab of ['health', 'ledger', 'estimator', 'wage']) {
+      await evaluate(`document.querySelector('[data-tab=${tab}]').click(); true`);
+      await sleep(600);
+      if (tab === 'estimator') {
+        await evaluate(`(() => { const s = document.querySelector('#scenario-select'); s.value = 'buy_house'; s.dispatchEvent(new Event('change')); const c = document.querySelector('#compare-toggle'); c.checked = true; c.dispatchEvent(new Event('change')); return true; })()`);
+        await sleep(400);
+      }
+      const r = await evaluate(phoneProbe);
+      phone.push({ mode, tab, sw: r.sw, vw: r.vw, unwrapped: r.unwrapped, fixed: r.fixed });
+    }
+  }
+  const phoneBad = phone.filter((p) => p.sw > p.vw || p.unwrapped.length);
+  check('390px: no sideways page scroll or unwrapped wide table, both modes, all four tabs', phoneBad.length === 0 && phone.some((p) => p.mode === 'detailed' && p.tab === 'health' && p.fixed), JSON.stringify(phoneBad.length ? phoneBad : phone.filter((p) => p.fixed)));
+  await send('Emulation.clearDeviceMetricsOverride');
+} catch (err) { check('phone width harness', false, err.message); }
 finally {
   try { ws?.close(); } catch {}
   // Windows 上 proc.kill() 只殺主行程，子行程會留著佔住除錯埠，下次執行就卡住
