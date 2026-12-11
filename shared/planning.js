@@ -566,6 +566,16 @@ const Planning = (() => {
     ].filter(s => s.cents > 0);
     return { level, headline, fixes, segments, savingCents, shortfallCents, emergency: { months: emergency.coverageMonths, targetMonths: emergency.targetMonths, gapCents: emergency.gapCents } };
   };
+  // 首頁「本期轉帳」總覽（唯一算法）：應轉總額、理想 vs 實際可分配、來源帳戶夠不夠轉
+  //   理想＝各用途想要的（requestedCents）；實際＝收入真的分得到的（allocatedCents）；差＝收入不夠的部分
+  //   groups＝[{ from, totalCents }]（依來源帳戶）；sourceFreeCents[from]＝該來源帳戶可自由動用的錢，不夠的記在 lacks
+  const transferSummary = ({ allocation, groups = [], sourceFreeCents = {}, mustCents = 0, saveCents = 0 }) => {
+    const idealCents = allocation.rows.reduce((s, r) => s + r.requestedCents, 0);
+    const actualCents = allocation.totalAllocatedCents;
+    const lacks = groups.filter(g => g.from in sourceFreeCents && g.totalCents > Math.max(0, sourceFreeCents[g.from]))
+      .map(g => ({ from: g.from, totalCents: g.totalCents, freeCents: Math.max(0, sourceFreeCents[g.from]), lackCents: g.totalCents - Math.max(0, sourceFreeCents[g.from]) }));
+    return { totalCents: mustCents + saveCents, mustCents, saveCents, idealCents, actualCents, gapCents: Math.max(0, idealCents - actualCents), lacks };
+  };
   // 成本目標的已存金額取自指定帳戶餘額；同帳戶先保留緊急預備金目標，再依期限先後分給各目標，同一筆錢不重複計算
   const poolGoalSavings = (goals, balances, reservedByAccount = {}) => {
     const pool = {};
@@ -766,5 +776,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
