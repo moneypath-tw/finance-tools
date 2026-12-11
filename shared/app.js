@@ -180,6 +180,12 @@ const App = (() => {
     // 生活費現金帳戶（空＝不使用）；刪掉的帳戶或跟生活費帳戶相同時改回不使用
     const cashId = config.dashboard.livingCashAccountId;
     config.dashboard.livingCashAccountId = valid(cashId) && cashId !== config.dashboard.livingAccountId ? cashId : '';
+    // 第二個緊急預備金帳戶（空＝不使用）；刪掉的帳戶或跟主帳戶相同時改回不使用
+    const extraId = config.dashboard.emergencyExtraAccountId;
+    config.dashboard.emergencyExtraAccountId = valid(extraId) && extraId !== config.dashboard.emergencyAccountId ? extraId : '';
+    // 主帳戶的緊急預備金上限（分，0＝不設上限）：主帳戶放滿後每月轉入才改進第二個帳戶
+    const capCents = config.dashboard.emergencyMainCapCents;
+    config.dashboard.emergencyMainCapCents = Number.isInteger(capCents) && capCents > 0 ? capCents : 0;
     // 固定支出緩衝月數：整數、在 PLANNING_RULES 範圍內，否則用預設
     const fb = PLANNING_RULES.fixedBufferMonths, months = config.dashboard.fixedBufferMonths;
     config.dashboard.fixedBufferMonths = Number.isInteger(months) && months >= fb.min && months <= fb.max ? months : fb.default;
@@ -412,7 +418,7 @@ const App = (() => {
     const d = config.dashboard;
     return {
       spendIds: [d.livingAccountId, d.livingCashAccountId, d.fixedExpenseAccountId, ...recurring.items.filter(f => f.type === 'income').map(f => f.accountId)],
-      savingIds: [d.emergencyAccountId, d.savingAccountId, ...Object.keys(d.scenarioSelections).filter(id => d.scenarioSelections[id]).map(id => d.scenarioAccountMap[id])]
+      savingIds: [d.emergencyAccountId, d.emergencyExtraAccountId, d.savingAccountId, ...Object.keys(d.scenarioSelections).filter(id => d.scenarioSelections[id]).map(id => d.scenarioAccountMap[id])]
     };
   };
   // 計入生活花費的帳戶，規則在 Planning.livingSpendAccounts；使用者勾選存在 dashboard.livingSpendAccountIds
@@ -537,10 +543,12 @@ const App = (() => {
     fixedNeedByAccount: facts.fixedNeedByAccount, livingBudgetCents, livingSpentCents: facts.livingSpentCents,
     livingCashAccountId: config.dashboard.livingCashAccountId, livingCashBalanceCents: facts.balances[config.dashboard.livingCashAccountId] || 0
   });
+  // 緊急預備金帳戶：主帳戶＋選用的第二個帳戶（兩者餘額合計當預備金，每月轉入只進主帳戶）
+  const emergencyAccountIds = () => [...new Set([config.dashboard.emergencyAccountId, config.dashboard.emergencyExtraAccountId].filter(Boolean))];
   // 緊急預備金的可用餘額：同帳戶先留本期還要付的支出；首頁、健檢與 FIRE 都經 emergencyPlan 讀這裡
   const emergencyAvailableCents = (plan = monthlyPlan(), facts = cycleFacts(new Date(), plan.recurring)) => {
-    const id = config.dashboard.emergencyAccountId;
-    return (facts.balances[id] || 0) - (spendNeedNow(plan, facts)[id] || 0);
+    const need = spendNeedNow(plan, facts);
+    return emergencyAccountIds().reduce((sum, id) => sum + (facts.balances[id] || 0) - (need[id] || 0), 0);
   };
   // 分配表各列的「狀態」與本期轉帳指示；數字都取自 currentMonthSavingsHealth 算好的 cycleFacts
   // 本期最後一天（下次發薪日前一天），MM/DD
@@ -619,7 +627,7 @@ const App = (() => {
     const emergency = emergencyPlan(plan, emergencyAvailableCents(plan, facts));
     const { targetCents: emergencyTargetCents, balanceCents: emergencyBalanceCents, gapCents: emergencyGapCents } = emergency;
     // 差額顯示目前實況；本期建議提撥固定用期初餘額算（同樣先留本期支出，花掉的錢與需要同步減少，整期穩定）
-    const rawEmergencyMonthly = emergencyPlan(plan, balanceAtCycleStart(emergencyAccountId, facts.cycle, balances, { items: recurring.items }) - (spendNeed[emergencyAccountId] || 0)).monthlyCents;
+    const rawEmergencyMonthly = emergencyPlan(plan, emergencyAccountIds().reduce((sum, id) => sum + balanceAtCycleStart(id, facts.cycle, balances, { items: recurring.items }) - (spendNeed[id] || 0), 0)).monthlyCents;
     // 固定儲蓄轉入緊急預備金帳戶時算進緊急預備金；緩衝預備金的搭配帳戶在「必備分配帳戶」自選
     const savingsFlow = recurring.items.find(f => f.type === 'saving');
     const sameAccount = (savingsFlow?.accountId || emergencyAccountId) === emergencyAccountId;
@@ -627,7 +635,13 @@ const App = (() => {
     const emergencyMonthlyCents = sameAccount ? Math.max(rawEmergencyMonthly, recurring.fixedSavingCents) : rawEmergencyMonthly;
     // 帳戶裡本期還要付支出的錢不能算成目標已存（薪轉帳戶的錢不是旅費）；緊急預備金目標也先保留
     const reserved = { ...spendNeed };
-    reserved[emergencyAccountId] = (reserved[emergencyAccountId] || 0) + emergencyTargetCents;
+    // 兩個帳戶時目標先放主帳戶、放不下的才留在第二個（與 Planning.moneyMap 同順序）
+    let emergencyToReserve = emergencyTargetCents;
+    const emergencyIds = emergencyAccountIds();
+    emergencyIds.forEach((id, i) => {
+      const room = i === emergencyIds.length - 1 ? emergencyToReserve : Math.min(emergencyToReserve, Math.max(0, (balances[id] || 0) - (spendNeed[id] || 0)));
+      reserved[id] = (reserved[id] || 0) + room; emergencyToReserve -= room;
+    });
     const goals = Planning.poolGoalSavings(selectedGoals(now), balances, reserved);
     const goalMonthlyCents = goals.reduce((s, g) => s + g.monthlyRequiredCents, 0);
     // 應儲蓄＝緊急預備金＋成本目標＋緩衝預備金，合計至少達儲蓄率基準；固定儲蓄轉到其他帳戶時，緩衝預備金至少是那筆金額
@@ -640,7 +654,11 @@ const App = (() => {
     const allocation = Planning.allocateMonthly({
       incomeCents: plannedIncome, livingCents: expenses.livingCents, fixedExpenseCents: fixedRequestedCents,
       emergencyMonthlyCents, savingCents: savingCents + fixedFreedCents, livingAccountId: config.dashboard.livingAccountId, fixedExpenseAccountId: config.dashboard.fixedExpenseAccountId,
-      emergencyAccountId, savingsAccountId, goals: goals.filter(g => !g.invalid)
+      emergencyAccountId, savingsAccountId, goals: goals.filter(g => !g.invalid),
+      emergencyExtraAccountId: config.dashboard.emergencyExtraAccountId,
+      // 主帳戶還能放多少緊急預備金（期初餘額扣掉本期支出後算）；null＝不設上限
+      emergencyMainRoomCents: config.dashboard.emergencyExtraAccountId && config.dashboard.emergencyMainCapCents > 0
+        ? Math.max(0, config.dashboard.emergencyMainCapCents - Math.max(0, balanceAtCycleStart(emergencyAccountId, facts.cycle, balances, { items: recurring.items }) - (spendNeed[emergencyAccountId] || 0))) : null
     });
     // 每日生活費＝分配表給生活費的錢＋分配完沒有用途的錢，跟分配表、生活費狀態是同一個數字
     const spendableCents = (allocation.rows.find(r => r.key === 'living')?.allocatedCents || 0) + allocation.unallocatedCents;
@@ -649,7 +667,7 @@ const App = (() => {
     const livingNeedByAccount = Object.fromEntries(Object.entries(spendNeed).map(([id, c]) => [id, Math.max(0, c - (facts.fixedNeedByAccount[id] || 0))]));
     const moneyMap = Planning.moneyMap({
       accounts: config.accountProfiles.map(a => ({ id: a.id, name: a.name, nature: a.nature, liquid: isLiquidNature(a.nature) })),
-      balances, fixedNeedByAccount: facts.fixedNeedByAccount, livingNeedByAccount, emergencyAccountId, emergencyTargetCents, savingAccountId: savingsAccountId,
+      balances, fixedNeedByAccount: facts.fixedNeedByAccount, livingNeedByAccount, emergencyAccountId, emergencyExtraAccountId: config.dashboard.emergencyExtraAccountId, emergencyTargetCents, savingAccountId: savingsAccountId,
       bufferNeedByAccount: Object.fromEntries(fixedFloorsNow(recurring).map(f => [f.accountId, f.bufferCents || 0])),
       goalSavedByAccount: goals.reduce((m, g) => { m[g.accountId] = (m[g.accountId] || 0) + g.savedCents; return m; }, {})
     });
@@ -1005,7 +1023,15 @@ const App = (() => {
       el('summary', { text: '必備分配帳戶' }),
       el('div', { class: 'toolbar' }, [
         // 每個分配用途（含之後新增的）都列出來；已選的成本目標也在這裡，跟「選擇成本目標」存同一個設定
-        ...ALLOCATION_PURPOSES.map(p => el('label', {}, [document.createTextNode(`${p.label}　`), accountSelect(config.dashboard[p.field], e => { config.dashboard[p.field] = e.target.value; IO.markDirty(); renderAllocationDashboard(); })])),
+        ...ALLOCATION_PURPOSES.map(p => el('label', {}, [document.createTextNode(`${p.label}　`), accountSelect(config.dashboard[p.field], e => { config.dashboard[p.field] = e.target.value; if (p.key === 'emergency' && config.dashboard.emergencyExtraAccountId === e.target.value) config.dashboard.emergencyExtraAccountId = ''; IO.markDirty(); renderAllocationDashboard(); })])),
+        // 緊急預備金可再選第二個帳戶：兩者餘額合計算預備金；每月轉入先補主帳戶，到主帳戶上限才轉第二個
+        el('label', { title: '選用：兩個帳戶的餘額合計算緊急預備金；每月轉入先補主帳戶，滿了才轉第二個' }, [document.createTextNode('緊急預備金（第二個帳戶，選用）　'),
+          el('select', { onchange: (e) => { config.dashboard.emergencyExtraAccountId = e.target.value; IO.markDirty(); renderAllocationDashboard(); } }, [
+            el('option', { value: '', text: '不使用', selected: config.dashboard.emergencyExtraAccountId ? undefined : 'selected' }),
+            ...config.accountProfiles.filter(a => a.id !== config.dashboard.emergencyAccountId).map(a => el('option', { value: a.id, text: a.name, selected: config.dashboard.emergencyExtraAccountId === a.id ? 'selected' : undefined }))])]),
+        config.dashboard.emergencyExtraAccountId ? el('label', { title: '主帳戶放滿這個金額，每月轉入改進第二個帳戶' }, [document.createTextNode('主帳戶緊急預備金上限（元，0＝不設）　'),
+          el('input', { type: 'number', min: '0', step: '1', value: String(config.dashboard.emergencyMainCapCents / 100), 'aria-label': '主帳戶緊急預備金上限（元）',
+            onchange: (e) => { const yuan = Number(e.target.value); config.dashboard.emergencyMainCapCents = Number.isFinite(yuan) && yuan > 0 ? Money.toCents(yuan) : 0; IO.markDirty(); renderAllocationDashboard(); } })]) : null,
         // 從生活費帳戶領出來的現金：餘額與生活費帳戶合計，支出算生活花費；分配與轉帳仍只到生活費帳戶
         el('label', { title: '從生活費帳戶提領的現金：餘額併入生活費帳戶、支出算生活花費；分配轉帳不含它' }, [document.createTextNode('生活費現金（從生活費帳戶提領）　'),
           el('select', { onchange: e => { config.dashboard.livingCashAccountId = e.target.value; IO.markDirty(); renderAllocationDashboard(); } }, [
@@ -1064,7 +1090,7 @@ const App = (() => {
       { value: 'actualSaving', label: '收支｜本月實際儲蓄', amountCents: savingsHealth.actualSavingsCents, note: savingsHealth.health.label },
       { value: 'actualSavingsRate', label: '比率｜本月儲蓄率', valueNumber: savingsHealth.actualSavingsRate, format: 'percent', note: savingsHealth.health.label },
       { value: 'attainmentRate', label: '比率｜儲蓄達成率', valueNumber: savingsHealth.attainmentRate, format: 'percent', note: `應儲蓄 ${Money.formatTWD(savingsHealth.recommendedSavingCents)}` },
-      { value: 'emergencyBalance', label: '緊急預備金｜目前餘額', amountCents: emergencyBalance, note: accountName(config.dashboard.emergencyAccountId) },
+      { value: 'emergencyBalance', label: '緊急預備金｜目前餘額', amountCents: emergencyBalance, note: emergencyAccountIds().map(accountName).join('＋') },
       { value: 'emergencyGap', label: `緊急預備金｜距${emergencyPlan().targetMonths}個月差額`, amountCents: emergencyGap, note: emergencyGap > 0 ? '仍需補足' : `已達${emergencyPlan().targetMonths}個月目標` }
     ];
     recurring.items.forEach(flow => sourceDefinitions.push({
@@ -1177,10 +1203,10 @@ const App = (() => {
     // 或緊急預備金放在不算可動用資金的帳戶（投資市價會跌、要賣出才拿得到）（2026-10-22 紅隊 #5）
     const accountBalancesNow = getAccountBalances();
     const negativeAccounts = config.accountProfiles.filter(a => a.nature !== 'credit' && (accountBalancesNow[a.id] || 0) < 0);
-    const emergencyAccount = config.accountProfiles.find(a => a.id === config.dashboard.emergencyAccountId);
+    const emergencyAccounts = config.accountProfiles.filter(a => emergencyAccountIds().includes(a.id));
     const accountWarnings = [
       ...negativeAccounts.map(a => `${a.name}餘額是 ${Money.formatTWD(accountBalancesNow[a.id])}：可能漏記收入或期初餘額，到「帳戶核對」更新實際餘額`),
-      emergencyAccount && !isLiquidNature(emergencyAccount.nature) ? `緊急預備金在「${emergencyAccount.name}」（${natureLabels()[emergencyAccount.nature] || emergencyAccount.nature}）：不算可動用資金，急用難變現，建議改放活存` : null
+      ...emergencyAccounts.filter(a => !isLiquidNature(a.nature)).map(a => `緊急預備金在「${a.name}」（${natureLabels()[a.nature] || a.nature}）：不算可動用資金，急用難變現，建議改放活存`)
     ].filter(Boolean);
     const accountNotice = accountWarnings.length ? el('div', { class: 'estimate-notice editor-only' }, accountWarnings.map(text => el('p', { text }))) : null;
     // 結論模式只給結論與解方（使用者不在乎過程）：一句結論、分配長條、最多 3 件要做的事；計算過程收進「怎麼算的」
@@ -1399,7 +1425,7 @@ const App = (() => {
       el('div', { class: 'table-scroll editor-only' }, [el('table', { class: 'allocation-table' }, [
         el('thead', {}, [el('tr', {}, [el('th', { text: '用途' }), el('th', { text: '本期分配' }), el('th', { text: '狀態' })])]),
         el('tbody', {}, allocation.rows.map(r => { const st = progress.statuses[r.key]; return el('tr', { class: `allocation-row level-${st.level}` }, [
-          el('td', {}, [el('div', { class: 'allocation-label', text: r.label }), el('div', { class: 'allocation-account', text: accountName(r.accountId) }),
+          el('td', {}, [el('div', { class: 'allocation-label', text: r.label }), el('div', { class: 'allocation-account', text: r.splits ? r.splits.map(s => `${accountName(s.accountId)} ${Money.formatTWD(s.cents)}`).join('＋') : accountName(r.accountId) }),
             !r.required ? el('div', { class: 'allocation-account', text: `目標 ${Money.formatTWD(r.targetCents)}・已有 ${Money.formatTWD(r.savedCents)}・${r.targetMonth} 前` }) : null]),
           el('td', { class: 'mono allocation-amount', text: Money.formatTWD(r.allocatedCents) }),
           el('td', { class: `allocation-status status-${st.level}` }, (st.lines || [st.text]).slice(0, 1).map((line, i) => el('div', { class: i ? 'status-detail' : 'status-headline' }, [i || !st.tag ? null : el('span', { class: `status-tag tag-${st.level}`, text: st.tag }), document.createTextNode(line)])))
@@ -2427,11 +2453,28 @@ const App = (() => {
     const typeSel = el('select', { 'aria-label': '浮動收支類型' }, [el('option', { value: 'income', text: '收入' }), el('option', { value: 'expense', text: '支出' })]);
     const natureSel = el('select', { 'aria-label': '性質' });
     const fillNatures = () => { natureSel.innerHTML = ''; FLOATING_NATURES[typeSel.value].forEach(n => natureSel.append(el('option', { value: n, text: n }))); };
-    typeSel.addEventListener('change', fillNatures);
-    fillNatures();
     const dateInput = el('input', { type: 'date', value: localToday(), 'aria-label': '日期' });
     const amountInput = el('input', { type: 'number', min: '1', step: '1', placeholder: '台幣金額', 'aria-label': '金額（元）' });
     const accSel = el('select', { 'aria-label': '綁定帳戶' }, config.accountProfiles.map(a => el('option', { value: a.id, text: a.name })));
+    // 對應固定項目：選了就是那一筆固定收支的實際入帳（金額可改），同時算已繳款
+    const flowSel = el('select', { 'aria-label': '對應固定項目' });
+    const flowField = el('div', { class: 'field wide' }, [el('label', { text: '對應固定項目（選用）' }), flowSel]);
+    const fillFlows = () => {
+      flowSel.innerHTML = '';
+      flowSel.append(el('option', { value: '', text: '不對應（一般浮動收支）' }));
+      for (const ev of linkableFlowEvents(typeSel.value)) flowSel.append(el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }));
+      flowField.style.display = flowSel.options.length > 1 ? '' : 'none';
+    };
+    flowSel.addEventListener('change', () => {
+      const ev = linkableFlowEvents(typeSel.value).find(x => x.id === flowSel.value);
+      if (!ev) return;
+      dateInput.value = ev.date;
+      if (ev.accountId) accSel.value = ev.accountId;
+      amountInput.value = String(ev.cents / 100);
+    });
+    typeSel.addEventListener('change', () => { fillNatures(); fillFlows(); });
+    fillNatures();
+    fillFlows();
     const noteInput = el('input', { type: 'text', placeholder: '備註（例如案名、買了什麼）', 'aria-label': '備註' });
     const status = el('p', { class: 'notice', role: 'status' });
     const add = () => {
@@ -2441,6 +2484,22 @@ const App = (() => {
       if (!Validation.isValidDate(dateInput.value)) { status.textContent = '請選擇日期。'; return; }
       if (!accSel.value) { status.textContent = '請先在個人設定新增帳戶，浮動收支要綁定帳戶才算得進餘額與核對。'; return; }
       const type = typeSel.value;
+      const linked = linkableFlowEvents(type).find(ev => ev.id === flowSel.value);
+      if (linked) {
+        // 與帳本表單的「對應固定項目」同一做法：取代同 id 的預測帳目，不另加浮動帳目（否則固定支出與浮動各算一次）
+        ledger.entries = ledger.entries.filter(e => e.id !== linked.id);
+        ledger.entries.push({
+          id: linked.id, recurringFlowId: linked.flowId, date: dateInput.value, type,
+          category: type === 'income' ? null : '固定支出', account: accSel.value, currency: 'TWD', rateToTWD: 1,
+          amountCents: Money.toCents(type === 'expense' ? -yuan : yuan),
+          incomeSource: null, essential: type === 'expense' ? linked.item.essential !== false : null, reimbursable: type === 'expense' ? false : null,
+          status: 'realized', note: noteInput.value.trim()
+        });
+        syncInferredTransfers();
+        IO.markDirty();
+        renderLedger();
+        return;
+      }
       ledger.entries.push({
         id: createEntryId(), date: dateInput.value, type, floating: true, nature: natureSel.value,
         category: null, account: accSel.value, currency: 'TWD', rateToTWD: 1,
@@ -2460,9 +2519,10 @@ const App = (() => {
     const list = ledger.entries.filter(e => e.floating).sort((a, b) => b.date.localeCompare(a.date));
     // 區塊標題由外層摺疊的 summary 提供（index.html），這裡不再放同名 h3
     put(box,
-      foldNotes('ledger-floating-how', '浮動收支怎麼算', ['金額或時間不固定的收支記在這裡，例如接案、旅遊、禮金。', '會算進帳戶餘額與帳戶核對。', '不算每月計畫收入，支出也不算生活花費。']),
+      foldNotes('ledger-floating-how', '浮動收支怎麼算', ['金額或時間不固定的收支記在這裡，例如接案、旅遊、禮金。', '會算進帳戶餘額與帳戶核對。', '不算每月計畫收入，支出也不算生活花費。', '選了「對應固定項目」，這筆就是該項固定收支的實際入帳，算已繳款，不再算浮動。']),
       el('div', {}, [
         el('div', { class: 'field' }, [el('label', { text: '類型' }), typeSel]),
+        flowField,
         el('div', { class: 'field' }, [el('label', { text: '性質' }), natureSel]),
         el('div', { class: 'field' }, [el('label', { text: '日期' }), dateInput]),
         el('div', { class: 'field' }, [el('label', { text: '金額' }), amountInput]),

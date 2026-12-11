@@ -356,7 +356,7 @@ const Planning = (() => {
     if (!purpose) throw new Error(`分配用途 ${key} 未登記在 ALLOCATION_PURPOSES`);
     return purpose.label;
   };
-  const allocateMonthly = ({ incomeCents, livingCents, fixedExpenseCents, emergencyMonthlyCents, savingCents = 0, livingAccountId, fixedExpenseAccountId, emergencyAccountId, savingsAccountId, goals = [] }) => {
+  const allocateMonthly = ({ incomeCents, livingCents, fixedExpenseCents, emergencyMonthlyCents, savingCents = 0, livingAccountId, fixedExpenseAccountId, emergencyAccountId, savingsAccountId, goals = [], emergencyExtraAccountId = '', emergencyMainRoomCents = null }) => {
     let remaining = Math.max(0, Math.round(incomeCents || 0));
     const rows = [];
     const assign = (key, label, requestedCents, accountId, required, extra = {}) => {
@@ -369,6 +369,12 @@ const Planning = (() => {
     assign('fixed', purposeLabel('fixed'), fixedExpenseCents, fixedExpenseAccountId, true);
     assign('living', purposeLabel('living'), livingCents, livingAccountId, true);
     assign('emergency', purposeLabel('emergency'), emergencyMonthlyCents, emergencyAccountId, true);
+    // 兩個緊急預備金帳戶：每月轉入先補主帳戶（最多到它的剩餘空間），放不下的才轉第二個；列仍是一列，splits 記各帳戶金額
+    const emergencyRow = rows[rows.length - 1];
+    if (emergencyExtraAccountId && emergencyMainRoomCents !== null && emergencyRow.allocatedCents > Math.max(0, emergencyMainRoomCents)) {
+      const main = Math.max(0, Math.round(emergencyMainRoomCents));
+      emergencyRow.splits = [{ accountId: emergencyAccountId, cents: main }, { accountId: emergencyExtraAccountId, cents: emergencyRow.allocatedCents - main }];
+    }
     if (savingCents > 0) assign('saving', purposeLabel('saving'), savingCents, savingsAccountId, true);
     [...goals].sort((a, b) => (a.months || Infinity) - (b.months || Infinity)).forEach(g => {
       const requested = g.monthlyRequiredCents ?? Math.ceil(Math.max(0, g.gapCents || 0) / Math.max(1, g.months || 1));
@@ -473,8 +479,12 @@ const Planning = (() => {
     const byAccount = new Map();
     for (const row of rows) {
       if (!(row.allocatedCents > 0)) continue;
-      if (!byAccount.has(row.accountId)) byAccount.set(row.accountId, []);
-      byAccount.get(row.accountId).push(row);
+      // 有 splits 的列（緊急預備金分到兩個帳戶）拆成每個帳戶一列，其餘邏輯照舊
+      for (const part of row.splits || [{ accountId: row.accountId, cents: row.allocatedCents }]) {
+        if (!(part.cents > 0)) continue;
+        if (!byAccount.has(part.accountId)) byAccount.set(part.accountId, []);
+        byAccount.get(part.accountId).push(row.splits ? { ...row, accountId: part.accountId, allocatedCents: part.cents } : row);
+      }
     }
     const transfers = [], rowFacts = {};
     let stayCents = 0;
@@ -497,7 +507,8 @@ const Planning = (() => {
         movedSave -= moved;
         const proj = Math.min(projected, r.allocatedCents - moved);
         projected -= proj;
-        rowFacts[r.key] = { movedInCents: moved, projectedInCents: proj };
+        const prev = rowFacts[r.key] || { movedInCents: 0, projectedInCents: 0 };
+        rowFacts[r.key] = { movedInCents: prev.movedInCents + moved, projectedInCents: prev.projectedInCents + proj };
         remainingCents += r.allocatedCents - moved - proj;
         saveRows.push({ key: r.key, label: r.label, transferCents: r.allocatedCents - moved - proj, projectedCents: proj, monthlyCents: r.allocatedCents });
       }
@@ -573,7 +584,7 @@ const Planning = (() => {
   // 順序與 currentMonthSavingsHealth 的保留順序相同，同一筆錢只算一次。
   // 不算可動用的帳戶（投資、定存、保險、退休金、不動產）整筆列「不可動用」，負債列負債。
   // fixedNeedByAccount＝cycleFacts 的固定支出需求；livingNeedByAccount＝spendingNeedByAccount 扣掉固定部分；goalSavedByAccount＝poolGoalSavings 的已存
-  const moneyMap = ({ accounts, balances, fixedNeedByAccount = {}, livingNeedByAccount = {}, emergencyAccountId, emergencyTargetCents = 0, goalSavedByAccount = {}, savingAccountId = null, bufferNeedByAccount = {} }) => {
+  const moneyMap = ({ accounts, balances, fixedNeedByAccount = {}, livingNeedByAccount = {}, emergencyAccountId, emergencyExtraAccountId = '', emergencyTargetCents = 0, goalSavedByAccount = {}, savingAccountId = null, bufferNeedByAccount = {} }) => {
     const take = (left, want) => Math.min(left, Math.max(0, Math.round(want || 0)));
     const rows = accounts.map((a) => {
       const bal = Math.round(balances[a.id] || 0);
@@ -586,13 +597,24 @@ const Planning = (() => {
       row.livingCents = take(left, livingNeedByAccount[a.id]); left -= row.livingCents;
       // 與首頁「扣款帳戶錢不夠」同一份缺額（固定＋生活費需求－餘額）：缺的部分各自列出，不讓生活費缺口在分佈裡消失
       row.livingLackCents = Math.max(0, Math.round(livingNeedByAccount[a.id] || 0) - row.livingCents);
-      if (a.id === emergencyAccountId) { row.emergencyCents = take(left, emergencyTargetCents); left -= row.emergencyCents; }
-      row.goalCents = take(left, goalSavedByAccount[a.id]); left -= row.goalCents;
-      // 緩衝預備金帳戶：剩下的整筆是緩衝；其他帳戶只留固定支出的緩衝金
-      row.bufferCents = a.id === savingAccountId ? left : take(left, bufferNeedByAccount[a.id]); left -= row.bufferCents;
-      row.freeCents = left;
+      row.leftCents = left;
       return row;
     });
+    // 緊急預備金目標先放主帳戶、放不下的才算在第二個帳戶
+    let emergencyLeft = Math.max(0, Math.round(emergencyTargetCents || 0));
+    for (const id of [emergencyAccountId, emergencyExtraAccountId]) {
+      const row = id ? rows.find(r => r.id === id && r.leftCents !== undefined) : null;
+      if (!row) continue;
+      row.emergencyCents = take(row.leftCents, emergencyLeft); row.leftCents -= row.emergencyCents; emergencyLeft -= row.emergencyCents;
+    }
+    for (const row of rows) {
+      if (row.leftCents === undefined) continue;
+      let left = row.leftCents; delete row.leftCents;
+      row.goalCents = take(left, goalSavedByAccount[row.id]); left -= row.goalCents;
+      // 緩衝預備金帳戶：剩下的整筆是緩衝；其他帳戶只留固定支出的緩衝金
+      row.bufferCents = row.id === savingAccountId ? left : take(left, bufferNeedByAccount[row.id]); left -= row.bufferCents;
+      row.freeCents = left;
+    }
     const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
     return { rows, totals: { fixedCents: sum('fixedCents'), livingCents: sum('livingCents'), emergencyCents: sum('emergencyCents'), goalCents: sum('goalCents'), bufferCents: sum('bufferCents'), freeCents: sum('freeCents'), lockedCents: sum('lockedCents'), debtCents: sum('debtCents'), fixedLackCents: sum('fixedLackCents'), livingLackCents: sum('livingLackCents') } };
   };

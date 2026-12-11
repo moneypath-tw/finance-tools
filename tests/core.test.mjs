@@ -2399,3 +2399,80 @@ test('sw.js 的 fetch 處理把快取寫入交給 event.waitUntil', () => {
   const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
   assert.match(sw, /event\.waitUntil\(caches\.open\(CACHE\)\.then\(\(cache\) => cache\.put\(request, copy\)\)\)/);
 });
+
+test('緊急預備金可選兩個帳戶：目標先放主帳戶、放不下的才算第二個；各部位加總仍等於餘額', () => {
+  const accounts = [
+    { id: 'a', name: '主', nature: 'savings', liquid: true }, { id: 'b', name: '副', nature: 'savings', liquid: true }
+  ];
+  const run = (emergencyExtraAccountId) => api.Planning.moneyMap({
+    accounts, balances: { a: 300000, b: 200000 }, emergencyAccountId: 'a', emergencyExtraAccountId, emergencyTargetCents: 400000
+  });
+  const two = run('b');
+  assert.deepEqual([two.rows[0].emergencyCents, two.rows[1].emergencyCents], [300000, 100000]);
+  assert.equal(two.totals.emergencyCents, 400000);
+  assert.deepEqual([two.rows[1].freeCents], [100000]);
+  const one = run('');
+  assert.deepEqual([one.rows[0].emergencyCents, one.rows[1].emergencyCents], [300000, 0], '不選第二個時與舊行為相同');
+});
+
+test('第二個緊急預備金帳戶：不存在或與主帳戶相同會被驗證擋下並可修復', () => {
+  const make = (extra) => {
+    const w = { config: structuredClone(api.DEFAULT_CONFIG), ledger: structuredClone(api.DEFAULT_LEDGER), scenarios: structuredClone(api.DEFAULT_SCENARIOS) };
+    w.config.dashboard.emergencyExtraAccountId = extra; return w;
+  };
+  assert.equal(api.Validation.validateWorkspace(make('')).valid, true);
+  assert.equal(api.Validation.validateWorkspace(make('ghost')).valid, false);
+  assert.equal(api.Validation.validateWorkspace(make('bank')).valid, false, '與主帳戶相同');
+  const bad = make('ghost');
+  api.Validation.repairWorkspace(bad);
+  assert.equal(bad.config.dashboard.emergencyExtraAccountId, '');
+});
+
+test('核對：主帳戶同期分別轉進兩個緊急預備金帳戶＝兩筆互轉都推算出來並可補記', () => {
+  const snaps = [{ id: 'a', date: '2026-10-01', balances: { main: 1000000, em1: 0, em2: 0 } }, { id: 'b', date: '2026-10-31', balances: { main: 700000, em1: 200000, em2: 100000 } }];
+  const [p] = Snap.periods(snaps, [], []);
+  const pairs = p.total.inferredTransfers.map(t => `${t.fromAccountId}>${t.toAccountId}:${t.cents}`).sort();
+  assert.equal(JSON.stringify(pairs), JSON.stringify(['main>em1:200000', 'main>em2:100000']));
+  assert.ok(!p.total.issues.some(i => i.code === 'missingSpend' || i.code === 'missingIncome'));
+  const r = Snap.syncInferred({ snapshots: snaps, flows: [], entries: [], scopeIds: new Set(['main']), dismissed: [] });
+  const t = r.entries.filter(e => e.type === 'transfer');
+  assert.equal(t.length, 2);
+  assert.equal(t.reduce((s, e) => s + Math.abs(e.amountCents), 0), 300000);
+});
+
+test('每月轉入緊急預備金：主帳戶放滿（到上限）才轉第二個帳戶，兩個帳戶各自合併成轉帳指示', () => {
+  const P = api.Planning;
+  const base = { incomeCents: 1000000, livingCents: 300000, fixedExpenseCents: 200000, emergencyMonthlyCents: 150000, livingAccountId: 'liv', fixedExpenseAccountId: 'fix', emergencyAccountId: 'em1', savingsAccountId: 'sav' };
+  const a = P.allocateMonthly({ ...base, emergencyExtraAccountId: 'em2', emergencyMainRoomCents: 100000 });
+  const row = a.rows.find(r => r.key === 'emergency');
+  assert.equal(JSON.stringify(row.splits), JSON.stringify([{ accountId: 'em1', cents: 100000 }, { accountId: 'em2', cents: 50000 }]));
+  assert.equal(row.allocatedCents, 150000);
+  const t = P.transferPlan({ rows: a.rows, accounts: {} });
+  const into = (id) => t.transfers.find(x => x.accountId === id)?.plannedCents;
+  assert.equal(into('em1'), 100000);
+  assert.equal(into('em2'), 50000);
+  // 主帳戶還放得下：不拆；沒設上限（null）：不拆
+  assert.equal(P.allocateMonthly({ ...base, emergencyExtraAccountId: 'em2', emergencyMainRoomCents: 200000 }).rows.find(r => r.key === 'emergency').splits, undefined);
+  assert.equal(P.allocateMonthly({ ...base, emergencyExtraAccountId: 'em2' }).rows.find(r => r.key === 'emergency').splits, undefined);
+  // 主帳戶已滿（空間 0）：全部轉第二個
+  const full = P.allocateMonthly({ ...base, emergencyExtraAccountId: 'em2', emergencyMainRoomCents: 0 });
+  assert.equal(P.transferPlan({ rows: full.rows, accounts: {} }).transfers.find(x => x.accountId === 'em2').plannedCents, 150000);
+  // 本期已進 em1 的 100000 不再要求轉，em2 還差 50000
+  const moved = P.transferPlan({ rows: a.rows, accounts: { em1: { movedInCents: 100000 } } });
+  assert.equal(moved.rowFacts.emergency.movedInCents, 100000);
+  assert.equal(moved.transfers.find(x => x.accountId === 'em1').remainingCents, 0);
+  assert.equal(moved.transfers.find(x => x.accountId === 'em2').remainingCents, 50000);
+});
+
+test('app.js 接線：兩個緊急預備金帳戶傳進分配與存款分佈，浮動表單可對應固定項目', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(/emergencyAccountIds\s*=/.test(src), '缺少 emergencyAccountIds');
+  assert.ok(/Planning\.moneyMap\([\s\S]{0,600}emergencyExtraAccountId/.test(src), 'moneyMap 沒帶第二個緊急預備金帳戶');
+  assert.ok(/Planning\.allocateMonthly\([\s\S]{0,900}emergencyMainRoomCents/.test(src), 'allocateMonthly 沒帶主帳戶剩餘空間');
+  assert.ok(/對應固定項目/.test(src) && /recurringFlowId:\s*linked\.flowId/.test(src), '浮動表單沒有對應固定項目的接線');
+});
+
+test('預設設定有第二個緊急預備金帳戶與主帳戶上限欄位', () => {
+  assert.strictEqual(api.DEFAULT_CONFIG.dashboard.emergencyExtraAccountId, '');
+  assert.strictEqual(api.DEFAULT_CONFIG.dashboard.emergencyMainCapCents, 0);
+});

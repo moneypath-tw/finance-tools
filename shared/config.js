@@ -34,6 +34,8 @@ const DEFAULT_CONFIG = {
     livingAccountId: 'bank',
     fixedExpenseAccountId: 'bank',
     emergencyAccountId: 'bank',
+    emergencyExtraAccountId: '',
+    emergencyMainCapCents: 0,
     fixedBufferMonths: PLANNING_RULES.fixedBufferMonths.default,
     scenarioSelections: {},
     scenarioAccountMap: {},
