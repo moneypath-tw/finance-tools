@@ -1025,12 +1025,12 @@ const App = (() => {
         // 每個分配用途（含之後新增的）都列出來；已選的成本目標也在這裡，跟「選擇成本目標」存同一個設定
         ...ALLOCATION_PURPOSES.map(p => el('label', {}, [document.createTextNode(`${p.label}　`), accountSelect(config.dashboard[p.field], e => { config.dashboard[p.field] = e.target.value; if (p.key === 'emergency' && config.dashboard.emergencyExtraAccountId === e.target.value) config.dashboard.emergencyExtraAccountId = ''; IO.markDirty(); renderAllocationDashboard(); })])),
         // 緊急預備金可再選第二個帳戶：兩者餘額合計算預備金；每月轉入先補主帳戶，到主帳戶上限才轉第二個
-        el('label', { title: '選用：兩個帳戶的餘額合計算緊急預備金；每月轉入先補主帳戶，滿了才轉第二個' }, [document.createTextNode('緊急預備金（第二個帳戶，選用）　'),
+        el('label', { title: '選用：兩個帳戶的餘額合計算緊急預備金；每月轉入先補主帳戶，滿了才轉第二個' }, [document.createTextNode('緊急預備金第二帳戶（選用）　'),
           el('select', { onchange: (e) => { config.dashboard.emergencyExtraAccountId = e.target.value; IO.markDirty(); renderAllocationDashboard(); } }, [
             el('option', { value: '', text: '不使用', selected: config.dashboard.emergencyExtraAccountId ? undefined : 'selected' }),
             ...config.accountProfiles.filter(a => a.id !== config.dashboard.emergencyAccountId).map(a => el('option', { value: a.id, text: a.name, selected: config.dashboard.emergencyExtraAccountId === a.id ? 'selected' : undefined }))])]),
-        config.dashboard.emergencyExtraAccountId ? el('label', { title: '主帳戶放滿這個金額，每月轉入改進第二個帳戶' }, [document.createTextNode('主帳戶緊急預備金上限（元，0＝不設）　'),
-          el('input', { type: 'number', min: '0', step: '1', value: String(config.dashboard.emergencyMainCapCents / 100), 'aria-label': '主帳戶緊急預備金上限（元）',
+        config.dashboard.emergencyExtraAccountId ? el('label', { title: '主帳戶放滿這個金額，每月轉入改進第二個帳戶' }, [document.createTextNode('主帳戶上限（元，0＝不設）　'),
+          el('input', { type: 'number', min: '0', step: '1', class: 'mono', value: String(config.dashboard.emergencyMainCapCents / 100), 'aria-label': '主帳戶緊急預備金上限（元）',
             onchange: (e) => { const yuan = Number(e.target.value); config.dashboard.emergencyMainCapCents = Number.isFinite(yuan) && yuan > 0 ? Money.toCents(yuan) : 0; IO.markDirty(); renderAllocationDashboard(); } })]) : null,
         // 從生活費帳戶領出來的現金：餘額與生活費帳戶合計，支出算生活花費；分配與轉帳仍只到生活費帳戶
         el('label', { title: '從生活費帳戶提領的現金：餘額併入生活費帳戶、支出算生活花費；分配轉帳不含它' }, [document.createTextNode('生活費現金（從生活費帳戶提領）　'),
@@ -1425,7 +1425,7 @@ const App = (() => {
       el('div', { class: 'table-scroll editor-only' }, [el('table', { class: 'allocation-table' }, [
         el('thead', {}, [el('tr', {}, [el('th', { text: '用途' }), el('th', { text: '本期分配' }), el('th', { text: '狀態' })])]),
         el('tbody', {}, allocation.rows.map(r => { const st = progress.statuses[r.key]; return el('tr', { class: `allocation-row level-${st.level}` }, [
-          el('td', {}, [el('div', { class: 'allocation-label', text: r.label }), el('div', { class: 'allocation-account', text: r.splits ? r.splits.map(s => `${accountName(s.accountId)} ${Money.formatTWD(s.cents)}`).join('＋') : accountName(r.accountId) }),
+          el('td', {}, [el('div', { class: 'allocation-label', text: r.label }), el('div', { class: 'allocation-account', text: r.splits ? r.splits.filter(s => s.cents > 0).map(s => `${accountName(s.accountId)} ${Money.formatTWD(s.cents)}`).join('＋') : accountName(r.accountId) }),
             !r.required ? el('div', { class: 'allocation-account', text: `目標 ${Money.formatTWD(r.targetCents)}・已有 ${Money.formatTWD(r.savedCents)}・${r.targetMonth} 前` }) : null]),
           el('td', { class: 'mono allocation-amount', text: Money.formatTWD(r.allocatedCents) }),
           el('td', { class: `allocation-status status-${st.level}` }, (st.lines || [st.text]).slice(0, 1).map((line, i) => el('div', { class: i ? 'status-detail' : 'status-headline' }, [i || !st.tag ? null : el('span', { class: `status-tag tag-${st.level}`, text: st.tag }), document.createTextNode(line)])))
