@@ -392,6 +392,15 @@ try {
   await go(`${base}/index.html`);
   const idle = await evaluate(`(() => { return { ideal: [...document.querySelectorAll('.allocation-table .allocation-ideal')].map(d => d.textContent).join('|'), chips: [...document.querySelectorAll('.home-transfers .xfer-chips')].map(c => c.textContent).join('|'), summary: document.querySelector('.xfer-summary')?.textContent || '' }; })()`);
   check('income short, idle money in salary account: savings topped up, table and transfer say 含閒錢', idle.ideal.includes('理想') && idle.ideal.includes('含閒錢') && idle.chips.includes('含閒錢') && idle.summary.includes('用現有閒錢補到理想'), JSON.stringify(idle));
+  // 4d-3. deposit rates (2026-12-11): no rates entered → no advice; salary 0.05% vs savings 1.5% up to 100,000
+  //       → advice moves idle money from 薪轉 into the savings account and says how much more interest a year
+  const noRateAdvice = await evaluate(`!!document.querySelector('.rate-advice')`);
+  const rateConfig = { ...idleConfig, accountProfiles: idleConfig.accountProfiles.map(a => a.id === 'acc-bank' ? { ...a, ratePct: 0.05 } : a.id === 'acc-save' ? { ...a, ratePct: 1.5, rateCapCents: 10000000, rateAbovePct: 0.1 } : a) };
+  await go(`${base}/README.md`);
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ ...envelope, config: rateConfig, ledger: idleLedger }))}); localStorage.removeItem('finance-tools.workspace.rejected'); true`);
+  await go(`${base}/index.html`);
+  const rate = await evaluate(`(() => { const box = document.querySelector('.rate-advice'); return { text: box?.textContent || '', rateInputs: [...document.querySelectorAll('#personal-settings label')].filter(l => l.textContent.includes('活存年利率')).length }; })()`);
+  check('deposit rates: no advice without rates; with rates, advice moves 薪轉 money into the 1.5% account', !noRateAdvice && rate.text.includes('一年利息多約') && rate.text.includes('薪轉 →') && rate.rateInputs >= 2, JSON.stringify({ noRateAdvice, ...rate }));
 
   // floating cash flows (2026-11-03): a 30,000 trip on the card inside last cycle is real money but not living spend,
   // so it must not change the living budget or surface a suggestion (exclusion math: core.test.mjs)

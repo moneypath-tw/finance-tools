@@ -678,7 +678,7 @@ const App = (() => {
     const spendableCents = (allocation.rows.find(r => r.key === 'living')?.allocatedCents || 0) + allocation.unallocatedCents;
     const assessed = Planning.assessMonthlySavings({ incomeCents: plannedIncome, fixedExpenseCents: fixedExpense, fixedSavingCents: recurring.fixedSavingCents, actualIncomeCents: actualIncome, actualExpenseCents: actualExpense, daysInMonth, recommendedSavingCents, spendableCents, targetRate: rateUsed });
     return {
-      ...assessed, moneyMap, rolling, rateUsed, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
+      ...assessed, moneyMap, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
       // allocation＝補過閒錢的本期分配（狀態、轉帳、每日生活費用）；baseAllocation＝只看收入的每月結構（首頁結論、收入夠不夠用）
       emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, baseAllocation, plan, facts, fixedRequestedCents, fixedFreedCents,
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
@@ -1361,7 +1361,8 @@ const App = (() => {
         mm.totals.fixedLackCents ? el('li', {}, [mmName('固定支出還缺（帳戶錢不夠）', 'fixedLackCents'), el('span', { class: 'stack-amt mono neg', text: Money.formatTWD(mm.totals.fixedLackCents) })]) : null,
         mm.totals.livingLackCents ? el('li', {}, [mmName('生活費還缺（帳戶錢不夠）', 'livingLackCents'), el('span', { class: 'stack-amt mono neg', text: Money.formatTWD(mm.totals.livingLackCents) })]) : null,
         mm.totals.debtCents ? el('li', {}, [mmName('負債（信用卡等）', 'debtCents'), el('span', { class: 'stack-amt mono neg', text: Money.formatTWD(mm.totals.debtCents) })]) : null
-      ])
+      ]),
+      rateAdviceView(savingsHealth.depositAdvice)
     ]) : null;
     // 生活費是唯一能直接調的大項；放開滑桿才重算，拖動時只更新數字
     const livingFloor = expenses.derived ? 0 : q.monthlyEssentialExpenseCents;
@@ -1890,18 +1891,47 @@ const App = (() => {
     );
   };
 
+  // 活存利率（2026-12-11）：只收可動用、非信用卡、有填利率的帳戶，交給 Planning.depositRateAdvice；利率由使用者自填，不內建銀行表
+  const depositRates = () => Object.fromEntries(config.accountProfiles
+    .filter(a => a.nature !== 'credit' && isLiquidNature(a.nature) && Number.isFinite(a.ratePct))
+    .map(a => [a.id, { ratePct: a.ratePct, capCents: a.rateCapCents || 0, abovePct: a.rateAbovePct }]));
+  // 利率建議：一年多賺不到 100 元或只有一個帳戶填利率就不顯示
+  const rateAdviceView = (advice) => advice && advice.show ? el('div', { class: 'rate-advice' }, [
+    el('p', { class: 'home-goal', text: `照活存利率重新放，一年利息多約 ${Money.formatTWD(advice.gainCents)}（${Money.formatTWD(advice.nowCents)} → ${Money.formatTWD(advice.bestCents)}）` }),
+    el('ul', { class: 'stack-list' }, advice.moves.map(m => el('li', {}, [
+      el('span', { class: 'stack-name', text: `${m.fromName} → ${m.toName}` }), el('span', { class: 'stack-amt mono', text: Money.formatTWD(m.amountCents) })]))),
+    advice.reserveMovedCents > 0 ? el('p', { class: 'notice', text: `其中 ${Money.formatTWD(advice.reserveMovedCents)} 是緊急／緩衝預備金，搬完記得到設定改對應帳戶。` }) : null,
+    foldNotes('home-rate-advice-how', '利率怎麼比', [
+      '只用你在帳戶管理填的活存利率，沒填的帳戶不動。',
+      '本期固定支出、生活費、目標已存的錢留在原帳戶。',
+      '可自由動用、緩衝、緊急預備金依利率由高到低放，優惠上限以上用「超過上限的利率」。',
+      '利息以一年、單利估算，未扣稅。'
+    ])
+  ]) : null;
   const renderPersonalSettings = () => {
     const box = $('#personal-settings');
     if (!box) return;
     ensureAccountProfiles();
     box.innerHTML = '';
     const numField = (label, value, onchange) => numberField(label, value, onchange, 'field');
+    // 利率欄空白＝沒填（undefined），不當成 0%，免得把沒填的帳戶當成最低利率而建議搬走
+    const rateField = (label, value, set) => el('div', { class: 'field' }, [el('label', { text: label }), el('input', { type: 'number', step: '0.01', min: '0', max: '20', class: 'mono', value: Number.isFinite(value) ? value : '', onchange: (ev) => {
+      const v = ev.target.value === '' ? undefined : Number(ev.target.value);
+      set(Number.isFinite(v) ? Math.min(20, Math.max(0, v)) : undefined); IO.markDirty(); renderAll();
+    } })]);
     const accountRows = config.accountProfiles.map((account) => {
       const used = ledger.entries.some(e => e.account === account.id || e.account === account.name || e.fromAccount === account.id || e.toAccount === account.id) || config.recurringCashFlows.some(f => f.accountId === account.id || f.fromAccountId === account.id);
       return el('div', { class: 'toolbar account-row' }, [
         el('div', { class: 'field' }, [el('label', { text: '帳戶名稱' }), el('input', { value: account.name, onchange: (ev) => { const name = ev.target.value.trim(); if (name) { account.name = name; IO.markDirty(); renderLedgerForm(); renderLedger(); } } })]),
         el('div', { class: 'field' }, [el('label', { text: '性質' }), el('select', { onchange: (ev) => { account.nature = ev.target.value; IO.markDirty(); renderAll(); } }, Object.entries(natureLabels()).map(([value, text]) => el('option', { value, text, selected: account.nature === value ? 'selected' : undefined })))]),
         numField('起始餘額（元）', Money.toYuan(account.initialBalanceCents || 0), (v) => { account.initialBalanceCents = Money.toCents(v); IO.markDirty(); renderLedger(); }),
+        ...(account.nature !== 'credit' && isLiquidNature(account.nature) ? [
+          rateField('活存年利率（%）', account.ratePct, (v) => { account.ratePct = v; }),
+          ...(Number.isFinite(account.ratePct) ? [
+            numField('優惠上限（元，0＝不限）', Money.toYuan(account.rateCapCents || 0), (v) => { account.rateCapCents = Money.toCents(Math.max(0, v || 0)); IO.markDirty(); renderAll(); }),
+            ...(account.rateCapCents > 0 ? [rateField('超過上限的利率（%）', account.rateAbovePct, (v) => { account.rateAbovePct = v; })] : [])
+          ] : [])
+        ] : []),
         el('label', {}, [el('input', { type: 'checkbox', checked: account.linkRecurring !== false ? 'checked' : undefined, onchange: (ev) => { account.linkRecurring = ev.target.checked; materializeDueRecurringEntries(); IO.markDirty(); renderAll(); } }), document.createTextNode(' 連動固定收支')]),
         el('button', { class: 'btn small danger', text: used ? '已有紀錄' : '刪除', disabled: used ? 'disabled' : undefined, onclick: () => { config.accountProfiles = config.accountProfiles.filter(a => a.id !== account.id); IO.markDirty(); renderPersonalSettings(); renderLedgerForm(); renderLedger(); } })
       ]);

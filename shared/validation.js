@@ -290,6 +290,8 @@ const Validation = (() => {
     const accountIds = new Set();
     const accountKeys = new Set();
     profiles.forEach((account, index) => { if (!account || typeof account.id !== "string" || !account.id || accountIds.has(account.id)) errors.push(error(`config.accountProfiles[${index}].id`, "INVALID_ACCOUNT", "帳戶 ID 不可空白或重複")); else { accountIds.add(account.id); accountKeys.add(account.id); if (typeof account.name === "string" && account.name) accountKeys.add(account.name); } });
+    // 活存利率（％）0～20、優惠上限為非負整數（分）；沒填＝undefined，不檢查
+    profiles.forEach((account, index) => { if (!account) return; ["ratePct", "rateAbovePct"].forEach((key) => { if (account[key] !== undefined && account[key] !== null && !(finite(account[key]) && account[key] >= 0 && account[key] <= 20)) errors.push(error(`config.accountProfiles[${index}].${key}`, "OUT_OF_RANGE", "活存年利率須介於 0% 與 20%")); }); if (account.rateCapCents !== undefined && !(Number.isInteger(account.rateCapCents) && account.rateCapCents >= 0)) errors.push(error(`config.accountProfiles[${index}].rateCapCents`, "OUT_OF_RANGE", "優惠上限須為非負金額")); });
     data.ledger.entries.forEach((entry, index) => { ["account", "fromAccount", "toAccount"].forEach((key) => { if (entry[key] !== undefined && entry[key] !== null && !accountKeys.has(entry[key])) errors.push(error(`ledger.entries[${index}].${key}`, "MISSING_ACCOUNT", "帳本指定的帳戶不存在")); }); });
     const dashboard = data.config.dashboard || {};
     ALLOCATION_PURPOSES.map(p => p.field).forEach((key) => { if (dashboard[key] !== undefined && dashboard[key] !== null && !accountIds.has(dashboard[key])) errors.push(error(`config.dashboard.${key}`, "MISSING_ACCOUNT", "首頁指定帳戶不存在")); });

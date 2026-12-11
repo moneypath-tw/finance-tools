@@ -2558,3 +2558,61 @@ test('floating detail rows are editable in place (2026-12-11)', () => {
   // an entry deleted while being edited must drop back to add mode
   assert.match(src, /if \(!editing\) editingFloatingId = null;/);
 });
+
+// 活存利率比較（2026-12-11）
+const rateRow = (id, o = {}) => ({ id, name: id, fixedCents: 0, livingCents: 0, goalCents: 0, freeCents: 0, bufferCents: 0, emergencyCents: 0, ...o });
+test('depositRateAdvice：閒錢先填高利率的優惠額度，超過上限回到利率次高處', () => {
+  const r = JSON.parse(JSON.stringify(api.Planning.depositRateAdvice({
+    rows: [rateRow('A', { fixedCents: 1000000, freeCents: 20000000 }), rateRow('B'), rateRow('C', { freeCents: 5000000 })],
+    rates: { A: { ratePct: 0.5 }, B: { ratePct: 1.5, capCents: 10000000, abovePct: 0.5 } }
+  })));
+  assert.deepEqual(r.moves, [{ fromId: 'A', fromName: 'A', toId: 'B', toName: 'B', amountCents: 10000000 }]);
+  assert.equal(r.nowCents, 105000);
+  assert.equal(r.bestCents, 205000);
+  assert.equal(r.gainCents, 100000);
+  assert.equal(r.show, true);
+  assert.equal(r.reserveMovedCents, 0);
+  assert.ok(!r.accounts.some(a => a.id === 'C'), '沒填利率的帳戶不參與');
+});
+test('depositRateAdvice：同利率不搬、固定支出占滿優惠額度時不硬塞、利差太小不顯示', () => {
+  const tie = api.Planning.depositRateAdvice({
+    rows: [rateRow('A', { freeCents: 5000000 }), rateRow('B', { freeCents: 20000000 })],
+    rates: { A: { ratePct: 1, capCents: 10000000, abovePct: 0.2 }, B: { ratePct: 1 } }
+  });
+  assert.equal(tie.moves.length, 0);
+  assert.equal(tie.show, false);
+  const full = api.Planning.depositRateAdvice({
+    rows: [rateRow('A', { fixedCents: 2000000 }), rateRow('B', { freeCents: 5000000 })],
+    rates: { A: { ratePct: 2, capCents: 1000000, abovePct: 0.1 }, B: { ratePct: 1 } }
+  });
+  assert.equal(full.moves.length, 0);
+  const tiny = api.Planning.depositRateAdvice({
+    rows: [rateRow('A', { freeCents: 100000 }), rateRow('B')],
+    rates: { A: { ratePct: 1 }, B: { ratePct: 2 } }
+  });
+  assert.equal(tiny.moves.length, 1);
+  assert.equal(tiny.show, false, '一年多賺 10 元不值得提醒');
+});
+test('depositRateAdvice：搬到緊急預備金時另外列出金額', () => {
+  const r = api.Planning.depositRateAdvice({
+    rows: [rateRow('A', { emergencyCents: 3000000, freeCents: 1000000 }), rateRow('B')],
+    rates: { A: { ratePct: 0.1 }, B: { ratePct: 2 } }
+  });
+  assert.equal(r.moves[0].amountCents, 4000000);
+  assert.equal(r.reserveMovedCents, 3000000);
+  assert.equal(r.gainCents, 76000);
+  assert.equal(r.show, true);
+});
+test('活存利率：驗證擋超出範圍，沒填不算錯；首頁接 Planning.depositRateAdvice', () => {
+  const config = structuredClone(api.DEFAULT_CONFIG);
+  const ws = { config, ledger: structuredClone(api.DEFAULT_LEDGER), scenarios: structuredClone(api.DEFAULT_SCENARIOS) };
+  assert.ok(!api.Validation.validateWorkspace(ws).errors.some(e => /rate/.test(e.path)));
+  config.accountProfiles[0].ratePct = 25;
+  config.accountProfiles[0].rateCapCents = -1;
+  const paths = api.Validation.validateWorkspace(ws).errors.map(e => e.path);
+  assert.ok(paths.includes('config.accountProfiles[0].ratePct'));
+  assert.ok(paths.includes('config.accountProfiles[0].rateCapCents'));
+  const src = fs.readFileSync(path.join(root, 'shared', 'app.js'), 'utf8');
+  assert.ok(/depositAdvice: Planning\.depositRateAdvice\(\{ rows: moneyMap\.rows/.test(src));
+  assert.ok(/rateAdviceView\(savingsHealth\.depositAdvice\)/.test(src));
+});
