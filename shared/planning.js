@@ -836,11 +836,15 @@ const Planning = (() => {
     const completion = estimatedMonths === null ? null : addMonths(now.getFullYear(), now.getMonth() + 1, estimatedMonths);
     const realAnnualReturnRate = realRate(p.nominalReturnAnnualRate, p.inflationAnnualRate);
 
-    const scenarios = [
-      { key: 'favorable', label: '有利', inflation: Math.max(-0.99, p.inflationAnnualRate - 0.005), incomeFactor: 1, returnRate: p.nominalReturnAnnualRate + 0.02 },
-      { key: 'base', label: '基準', inflation: p.inflationAnnualRate, incomeFactor: 1, returnRate: p.nominalReturnAnnualRate },
-      { key: 'stress', label: '壓力', inflation: Math.min(0.20, p.inflationAnnualRate + 0.015), incomeFactor: 0.8, returnRate: 0 }
-    ].map((s) => {
+    const { goal: goalCases, inflationBounds } = PLANNING_RULES.stressCases;
+    const shiftInflation = (delta) => {
+      const v = p.inflationAnnualRate + delta;
+      return delta < 0 ? Math.max(inflationBounds.min, v) : delta > 0 ? Math.min(inflationBounds.max, v) : v;
+    };
+    const scenarios = goalCases.map(c => ({
+      key: c.key, label: c.label, inflation: shiftInflation(c.inflationDelta), incomeFactor: c.incomeFactor,
+      returnRate: c.returnRate ?? p.nominalReturnAnnualRate + c.returnDelta
+    })).map((s) => {
       const goal = futureValue(p.goalAmountTodayCents, s.inflation, months);
       const surplus = Math.round(p.monthlyNetIncomeCents * s.incomeFactor) - monthlyExpense;
       const need = requiredMonthlyContribution(goal, goalStartingAssets, s.returnRate, months);
@@ -856,7 +860,8 @@ const Planning = (() => {
     const hasGoal = p.goalAmountTodayCents > 0;
     if (hasGoal && (!Number.isFinite(contributionLoad) || contributionLoad > 1)) risks.push({ severity: 'high', code: 'GOAL_INFEASIBLE', text: '目前月結餘不足以在期限內完成目標' });
     else if (hasGoal && contributionLoad > 0.8) risks.push({ severity: 'medium', code: 'GOAL_TIGHT', text: '目標提撥占月結餘超過 80%，緩衝有限' });
-    if (hasGoal && !scenarios.find(s => s.key === 'stress').feasible) risks.push({ severity: 'medium', code: 'INCOME_STRESS', text: '收入下降 20% 且零報酬時，目標無法如期完成' });
+    const stressCase = scenarios.find(s => s.key === 'stress');
+    if (hasGoal && !stressCase.feasible) risks.push({ severity: 'medium', code: 'INCOME_STRESS', text: `收入下降 ${Math.round((1 - stressCase.incomeFactor) * 100)}% 且零報酬時，目標無法如期完成` });
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };

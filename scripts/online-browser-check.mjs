@@ -589,14 +589,18 @@ try {
   const phoneProbe = `(() => { document.querySelectorAll('details').forEach((x) => x.open = true); const vw = document.documentElement.clientWidth;
     const unwrapped = [...document.querySelectorAll('table')].filter((t) => t.offsetParent && !t.closest('.table-scroll') && t.getBoundingClientRect().width > vw + 1).map((t) => t.className || 'table');
     return { sw: document.documentElement.scrollWidth, vw, unwrapped, fixed: [...document.querySelectorAll('h3')].some((h) => h.textContent.includes('固定情境')) }; })()`;
-  const phone = [];
+  const phone = [], rateShockText = [];
   for (const mode of ['simple', 'detailed']) {
     await evaluate(`document.querySelector('.view-mode-btn[data-view-mode=${mode}]').click(); true`);
     for (const tab of ['health', 'ledger', 'estimator', 'wage']) {
       await evaluate(`document.querySelector('[data-tab=${tab}]').click(); true`);
       await sleep(600);
       if (tab === 'estimator') {
-        await evaluate(`(() => { const s = document.querySelector('#scenario-select'); s.value = 'buy_house'; s.dispatchEvent(new Event('change')); const c = document.querySelector('#compare-toggle'); c.checked = true; c.dispatchEvent(new Event('change')); return true; })()`);
+        // Compare mode replaces the single-scenario view, so read the mortgage block before switching it on.
+        await evaluate(`(() => { const c = document.querySelector('#compare-toggle'); c.checked = false; c.dispatchEvent(new Event('change')); const s = document.querySelector('#scenario-select'); s.value = 'buy_house'; s.dispatchEvent(new Event('change')); return true; })()`);
+        await sleep(400);
+        rateShockText.push(await evaluate(`document.querySelector('.mortgage-stress')?.textContent || ''`));
+        await evaluate(`(() => { const c = document.querySelector('#compare-toggle'); c.checked = true; c.dispatchEvent(new Event('change')); return true; })()`);
         await sleep(400);
       }
       const r = await evaluate(phoneProbe);
@@ -605,6 +609,8 @@ try {
   }
   const phoneBad = phone.filter((p) => p.sw > p.vw || p.unwrapped.length);
   check('390px: no sideways page scroll or unwrapped wide table, both modes, all four tabs', phoneBad.length === 0 && phone.some((p) => p.mode === 'detailed' && p.tab === 'health' && p.fixed), JSON.stringify(phoneBad.length ? phoneBad : phone.filter((p) => p.fixed)));
+  // Rate-shock rows come from PLANNING_RULES.stressCases.loanRateShocks; both must still render after loading a saved workspace.
+  check('mortgage rate-shock rows render from stressCases, both modes', rateShockText.length === 2 && rateShockText.every((t) => t.includes('升 1%：') && t.includes('升 2%：')), JSON.stringify(rateShockText));
   await send('Emulation.clearDeviceMetricsOverride');
 } catch (err) { check('phone width harness', false, err.message); }
 finally {

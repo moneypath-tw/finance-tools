@@ -2718,8 +2718,7 @@ const App = (() => {
     const settings = ensureMortgageSettings(scenario);
     const principal = mortgagePrincipal(scenario, settings);
     const plan = mortgagePlan(scenario);
-    const stress1 = Money.calcMortgageRepayment(principal, { ...settings, annualRate: settings.annualRate + 0.01 }, config.personalBaseline.currentAge);
-    const stress2 = Money.calcMortgageRepayment(principal, { ...settings, annualRate: settings.annualRate + 0.02 }, config.personalBaseline.currentAge);
+    const rateShocks = PLANNING_RULES.stressCases.loanRateShocks.map(shock => ({ shock, plan: Money.calcMortgageRepayment(principal, { ...settings, annualRate: settings.annualRate + shock }, config.personalBaseline.currentAge) }));
     const housePrice = Math.max(0, scenario.items.find(i => i.label === '房價')?.amountCents || 0);
     const ltv = housePrice > 0 ? principal / housePrice : null;
     const neededDownPayment = Math.max(0, housePrice - principal);
@@ -2760,8 +2759,7 @@ const App = (() => {
       el('div', { class: 'mortgage-stress' }, [
         el('strong', { text: '升息壓力測試' }),
         el('span', { text: `目前 ${(settings.annualRate * 100).toFixed(2)}%：${Money.formatTWD(plan.monthlyPaymentCents)}` }),
-        el('span', { text: `升 1%：${Money.formatTWD(stress1.monthlyPaymentCents)}` }),
-        el('span', { text: `升 2%：${Money.formatTWD(stress2.monthlyPaymentCents)}` })
+        ...rateShocks.map(r => el('span', { text: `升 ${Number((r.shock * 100).toFixed(2))}%：${Money.formatTWD(r.plan.monthlyPaymentCents)}` }))
       ]),
       el('details', { class: 'compact-settings' }, [el('summary', { text: '進階設定：房貸戶數、扣款帳戶與還款預備金' }), el('div', { class: 'estimator-field-grid' }, [
         el('label', { class: 'field estimator-field' }, [el('span', { text: '房貸情況' }), el('select', { onchange: e => { settings.loanPosition = e.target.value; if (settings.loanPosition !== 'first_home') settings.graceYears = 0; refresh(); } }, [

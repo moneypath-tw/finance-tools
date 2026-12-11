@@ -66,6 +66,33 @@ test('快速健檢可用少量資料產生三情境', () => {
   assert.ok(r.futureGoal >= p.goalAmountTodayCents);
 });
 
+// 壓力情境收斂到 PLANNING_RULES.stressCases 前後輸出必須逐位相同（2026-12-12 釘住重構前的值）
+test('三情境輸出與收斂前相同，含通膨夾限兩端', () => {
+  const run = (patch) => {
+    const r = api.Planning.assess({ ...structuredClone(api.DEFAULT_CONFIG.quickPlan), ...patch }, new Date('2026-08-07T00:00:00Z'));
+    return { s: JSON.parse(JSON.stringify(r.scenarios)).map(s => [s.key, s.label, s.inflation, s.incomeFactor, s.returnRate, s.futureGoalCents, s.monthlySurplusCents, s.monthlyCapacityCents, s.monthlyRequiredCents, s.feasible]), stressText: r.risks.find(x => x.code === 'INCOME_STRESS')?.text };
+  };
+  const def = run({});
+  assert.deepEqual(def.s, [['favorable', '有利', 0.0133, 1, 0.07, 30939267, 800000, 316666, 1022928, false], ['base', '基準', 0.0183, 1, 0.05, 31296660, 800000, 316666, 1057470, false], ['stress', '壓力', 0.033299999999999996, 0.8, 0, 32382939, 140000, 0, 1156534, false]]);
+  assert.equal(def.stressText, '收入下降 20% 且零報酬時，目標無法如期完成');
+  assert.deepEqual(run({ inflationAnnualRate: 0.19 }).s.map(s => s[2]), [0.185, 0.19, 0.2]);
+  assert.deepEqual(run({ inflationAnnualRate: -0.987 }).s.map(s => s[2]), [-0.99, -0.987, -0.972]);
+});
+
+test('壓力情境數字只從 PLANNING_RULES.stressCases 取', () => {
+  assert.deepEqual([...api.PLANNING_RULES.stressCases.loanRateShocks], [0.01, 0.02]);
+  const rules = api.PLANNING_RULES.stressCases.goal.find(c => c.key === 'stress');
+  const saved = rules.incomeFactor;
+  try {
+    rules.incomeFactor = 0.5;
+    const r = api.Planning.assess(structuredClone(api.DEFAULT_CONFIG.quickPlan), new Date('2026-08-07T00:00:00Z'));
+    assert.equal(r.scenarios.find(s => s.key === 'stress').incomeFactor, 0.5);
+    assert.equal(r.risks.find(x => x.code === 'INCOME_STRESS').text, '收入下降 50% 且零報酬時，目標無法如期完成');
+  } finally { rules.incomeFactor = saved; }
+  const app = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(!/annualRate \+ 0\.0\d/.test(app), 'app.js 不可再寫死升息幅度');
+});
+
 test('目標期限採完整月份無條件進位', () => {
   const p = structuredClone(api.DEFAULT_CONFIG.quickPlan);
   p.goalAmountTodayCents = 1001;
