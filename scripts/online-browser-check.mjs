@@ -382,6 +382,17 @@ try {
   check('habit table lists the 3 recorded cycles; income target: 目前 row reproduces 375/h, verdict matches 建議 row, minimum wage shown',
     habitIncome.habit.length === 3 && habitIncome.income.find(r => r[0] === '目前')?.[3] === '375元' && !!recommendedRow && habitIncome.verdict === (yuanOf(habitIncome.income.find(r => r[0] === '目前')[1]) >= yuanOf(recommendedRow[1]) ? '目前收入足夠支應計畫' : `每月淨收入差 ${(yuanOf(recommendedRow[1]) - yuanOf(habitIncome.income.find(r => r[0] === '目前')[1])).toLocaleString('en-US')}元`) && habitIncome.wage, JSON.stringify(habitIncome));
 
+  // 4d-2. income short of ideal but 200,000 idle in the salary account (2026-12-11): the actual amount is topped up
+  //       from idle money (table shows 理想 and 含閒錢, transfer chip says 含閒錢) instead of the income-only figure
+  const idleConfig = { ...spendConfig, ui: { ...spendConfig.ui, viewMode: 'detailed' }, accountProfiles: spendConfig.accountProfiles.map(a => a.id === 'acc-bank' ? { ...a, initialBalanceCents: 20000000 } : a.id === 'acc-save' ? { ...a, initialBalanceCents: 0 } : a),
+    recurringCashFlows: spendConfig.recurringCashFlows.map(f => f.id === 'job' ? { ...f, amountCents: 3000000 } : f) };
+  const idleLedger = { schemaVersion: 1, entries: [{ ...spendLedger.entries[0], amountCents: 3000000 }] };
+  await go(`${base}/README.md`);
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ ...envelope, config: idleConfig, ledger: idleLedger }))}); localStorage.removeItem('finance-tools.workspace.rejected'); true`);
+  await go(`${base}/index.html`);
+  const idle = await evaluate(`(() => { return { ideal: [...document.querySelectorAll('.allocation-table .allocation-ideal')].map(d => d.textContent).join('|'), chips: [...document.querySelectorAll('.home-transfers .xfer-chips')].map(c => c.textContent).join('|'), summary: document.querySelector('.xfer-summary')?.textContent || '' }; })()`);
+  check('income short, idle money in salary account: savings topped up, table and transfer say 含閒錢', idle.ideal.includes('理想') && idle.ideal.includes('含閒錢') && idle.chips.includes('含閒錢') && idle.summary.includes('用現有閒錢補到理想'), JSON.stringify(idle));
+
   // floating cash flows (2026-11-03): a 30,000 trip on the card inside last cycle is real money but not living spend,
   // so it must not change the living budget or surface a suggestion (exclusion math: core.test.mjs)
   // 0.001 passes "> 0" but rounds to 0 cents: the form must refuse it (the only floating entry saved below is the trip)

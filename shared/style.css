@@ -246,6 +246,7 @@ th { color: var(--ink-soft); font-weight: 700; border-bottom: 1px solid var(--ru
 .allocation-row.level-short { background: rgba(161, 62, 69, 0.05); }
 .allocation-label { font-weight: 700; }
 .allocation-account { margin-top: 2px; font-size: 0.75rem; color: var(--ink-soft); }
+.allocation-ideal { margin-top: 2px; font-size: 0.75rem; font-weight: 400; color: var(--ink-soft); }
 .allocation-amount { white-space: nowrap; }
 .allocation-status { font-size: 0.875rem; line-height: 1.5; }
 /* 原因類別：跟 .badge 同形狀，顏色依狀態 */

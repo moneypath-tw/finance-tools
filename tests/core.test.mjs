@@ -2505,6 +2505,46 @@ test('app.js 首頁本期轉帳：顯示應轉總額、理想 vs 實際、來源
   const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
   assert.ok(/Planning\.transferSummary\(/.test(src), '首頁沒用 transferSummary');
   assert.ok(/本期應轉 \$\{Money\.formatTWD\(xs\.totalCents\)\}/.test(src), '標題沒有應轉總額');
-  assert.ok(/理想 \$\{/.test(src) && /收入只夠分/.test(src), '沒有理想 vs 實際');
-  assert.ok(/mainId && mainId !== toId/.test(src) && /freeRows\.find\(r => r\.id !== toId\)/.test(src), '來源帳戶可能等於目的地');
+  assert.ok(/理想 \$\{/.test(src) && /實際只能分/.test(src) && /用現有閒錢補到理想/.test(src), '沒有理想 vs 實際');
+  assert.ok(/Planning\.assignSources\(/.test(src), '來源帳戶沒用 assignSources（可能等於目的地，或不夠時沒改從其他帳戶）');
+});
+
+test('topUpAllocation：收入分不到的用現有閒錢依順序補到理想，不動收入餘裕 (2026-12-11)', () => {
+  const P = api.Planning;
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  const base = P.allocateMonthly({ incomeCents: 3000000, fixedExpenseCents: 1000000, livingCents: 1500000, emergencyMonthlyCents: 600000, savingCents: 400000,
+    fixedExpenseAccountId: 'f', livingAccountId: 'l', emergencyAccountId: 'e', savingsAccountId: 's' });
+  assert.strictEqual(base.rows.find(r => r.key === 'emergency').allocatedCents, 500000);
+  const t = P.topUpAllocation(base, 300000);
+  const em = t.rows.find(r => r.key === 'emergency'), sv = t.rows.find(r => r.key === 'saving');
+  assert.deepEqual(plain([em.allocatedCents, em.incomeCents, em.fromSavedCents, em.shortfallCents]), [600000, 500000, 100000, 0]);
+  assert.deepEqual(plain([sv.allocatedCents, sv.fromSavedCents, sv.shortfallCents]), [200000, 200000, 200000]);
+  assert.deepEqual(plain([t.fromSavedCents, t.spareLeftCents, t.totalAllocatedCents, t.unallocatedCents]), [300000, 0, 3300000, 0]);
+  assert.strictEqual(base.rows.find(r => r.key === 'emergency').allocatedCents, 500000, '不可改到原本的分配');
+  assert.strictEqual(P.topUpAllocation(base, 9e9).spareLeftCents, 9e9 - 500000);
+  assert.strictEqual(P.topUpAllocation(base, -5).fromSavedCents, 0);
+  // 兩個緊急預備金帳戶：補進來的錢照主帳戶剩餘空間重新拆
+  const two = P.allocateMonthly({ incomeCents: 2700000, fixedExpenseCents: 1000000, livingCents: 1500000, emergencyMonthlyCents: 600000,
+    fixedExpenseAccountId: 'f', livingAccountId: 'l', emergencyAccountId: 'e', emergencyExtraAccountId: 'e2', emergencyMainRoomCents: 250000 });
+  assert.strictEqual(two.rows.find(r => r.key === 'emergency').splits, undefined);
+  assert.deepEqual(plain(P.topUpAllocation(two, 400000).rows.find(r => r.key === 'emergency').splits), [{ accountId: 'e', cents: 250000 }, { accountId: 'e2', cents: 350000 }]);
+  const s = P.transferSummary({ allocation: t });
+  assert.deepEqual(plain([s.fromSavedCents, s.actualCents, s.gapCents]), [300000, 3300000, 200000]);
+});
+
+test('assignSources：先薪轉帳戶，不夠再從其他可動用多的帳戶，不從目的地轉，全不夠記在第一順位 (2026-12-11)', () => {
+  const P = api.Planning;
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  const out = P.assignSources({ preferredId: 'pay', freeById: { pay: 100, b: 50, c: 300 }, lines: [{ toId: 'e', cents: 250 }, { toId: 'c', cents: 200 }] });
+  assert.deepEqual(plain(out.map(l => [l.fromId, l.toId, l.cents])), [['pay', 'e', 100], ['c', 'e', 150], ['b', 'c', 50], ['pay', 'c', 150]]);
+  assert.deepEqual(plain(P.assignSources({ freeById: {}, lines: [{ toId: 'e', cents: 5 }] }).map(l => [l.fromId, l.cents])), [['', 5]]);
+  assert.deepEqual(plain(P.assignSources({ preferredId: 'e', freeById: { e: 99, x: 10 }, lines: [{ toId: 'e', cents: 5 }] }).map(l => l.fromId)), ['x']);
+});
+
+test('app.js：本期分配用現有閒錢補（扣掉還沒轉的），首頁結論仍看收入結構，分配表列理想 (2026-12-11)', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(/moneyMap\.totals\.freeCents - pendingCents/.test(src), '閒錢沒扣掉本期還沒轉出的錢，會重複計算');
+  assert.ok(/const allocation = Planning\.topUpAllocation\(baseAllocation, spareCents\)/.test(src), '本期分配沒有用閒錢補');
+  assert.ok(/homeVerdict\(\{ allocation: savingsHealth\.baseAllocation/.test(src), '首頁結論應看只算收入的結構');
+  assert.ok(/allocation-ideal/.test(src) && /理想 \$\{Money\.formatTWD\(r\.requestedCents\)\}/.test(src), '分配表沒列理想額');
 });

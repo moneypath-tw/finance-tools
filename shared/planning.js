@@ -356,6 +356,14 @@ const Planning = (() => {
     if (!purpose) throw new Error(`分配用途 ${key} 未登記在 ALLOCATION_PURPOSES`);
     return purpose.label;
   };
+  // 緊急預備金分兩個帳戶：主帳戶最多放到剩餘空間（mainRoomCents），超出的才放第二個帳戶（extraAccountId）；allocateMonthly 與 topUpAllocation 共用
+  const splitEmergency = (row) => {
+    delete row.splits;
+    if (row.extraAccountId && row.mainRoomCents !== undefined && row.allocatedCents > row.mainRoomCents) {
+      row.splits = [{ accountId: row.accountId, cents: row.mainRoomCents }, { accountId: row.extraAccountId, cents: row.allocatedCents - row.mainRoomCents }];
+    }
+    return row;
+  };
   const allocateMonthly = ({ incomeCents, livingCents, fixedExpenseCents, emergencyMonthlyCents, savingCents = 0, livingAccountId, fixedExpenseAccountId, emergencyAccountId, savingsAccountId, goals = [], emergencyExtraAccountId = '', emergencyMainRoomCents = null }) => {
     let remaining = Math.max(0, Math.round(incomeCents || 0));
     const rows = [];
@@ -371,16 +379,47 @@ const Planning = (() => {
     assign('emergency', purposeLabel('emergency'), emergencyMonthlyCents, emergencyAccountId, true);
     // 兩個緊急預備金帳戶：每月轉入先補主帳戶（最多到它的剩餘空間），放不下的才轉第二個；列仍是一列，splits 記各帳戶金額
     const emergencyRow = rows[rows.length - 1];
-    if (emergencyExtraAccountId && emergencyMainRoomCents !== null && emergencyRow.allocatedCents > Math.max(0, emergencyMainRoomCents)) {
-      const main = Math.max(0, Math.round(emergencyMainRoomCents));
-      emergencyRow.splits = [{ accountId: emergencyAccountId, cents: main }, { accountId: emergencyExtraAccountId, cents: emergencyRow.allocatedCents - main }];
-    }
+    if (emergencyExtraAccountId && emergencyMainRoomCents !== null) Object.assign(emergencyRow, { extraAccountId: emergencyExtraAccountId, mainRoomCents: Math.max(0, Math.round(emergencyMainRoomCents)) });
+    splitEmergency(emergencyRow);
     if (savingCents > 0) assign('saving', purposeLabel('saving'), savingCents, savingsAccountId, true);
     [...goals].sort((a, b) => (a.months || Infinity) - (b.months || Infinity)).forEach(g => {
       const requested = g.monthlyRequiredCents ?? Math.ceil(Math.max(0, g.gapCents || 0) / Math.max(1, g.months || 1));
       assign(g.key, g.label, requested, g.accountId, false, g);
     });
     return { incomeCents: Math.round(incomeCents || 0), rows, unallocatedCents: remaining, totalAllocatedCents: rows.reduce((s, r) => s + r.allocatedCents, 0) };
+  };
+  // 用現有閒錢補到理想（2026-12-11）：收入分不到的用途（shortfallCents），帳戶裡已有可自由動用的錢就依分配順序補上，
+  // 不然實際額只看收入、太保守，錢明明夠卻要分好幾次轉。spareCents＝可自由動用的錢扣掉本期還沒轉出去的（呼叫端算，避免同一筆收入算兩次）。
+  //   每列多記 incomeCents（收入分到的）與 fromSavedCents（閒錢補的），allocatedCents＝兩者合計；unallocatedCents 不變（那是收入的餘裕）
+  const topUpAllocation = (allocation, spareCents) => {
+    let spare = Math.max(0, Math.round(spareCents || 0));
+    const rows = allocation.rows.map(r => {
+      const add = Math.min(spare, Math.max(0, r.shortfallCents));
+      spare -= add;
+      const allocated = r.allocatedCents + add;
+      return splitEmergency({ ...r, incomeCents: r.allocatedCents, fromSavedCents: add, allocatedCents: allocated, shortfallCents: r.requestedCents - allocated });
+    });
+    const fromSavedCents = rows.reduce((s, r) => s + r.fromSavedCents, 0);
+    return { ...allocation, rows, fromSavedCents, spareLeftCents: spare, totalAllocatedCents: rows.reduce((s, r) => s + r.allocatedCents, 0) };
+  };
+  // 從哪裡轉（2026-12-11）：每筆轉帳依序從可自由動用的錢扣，先薪轉帳戶（preferredId），不夠再從其他帳戶（可動用多的先）；
+  // 不從目的地自己轉。都不夠的部分仍記在第一順位，transferSummary 會報差額。lines＝[{ toId, cents, ... }]，回傳拆好來源的 [{ ...line, fromId, cents }]
+  const assignSources = ({ lines, freeById = {}, preferredId = '' }) => {
+    const free = Object.fromEntries(Object.entries(freeById).map(([id, c]) => [id, Math.max(0, Math.round(c || 0))]));
+    const out = [];
+    for (const l of lines) {
+      let left = l.cents;
+      const order = [preferredId, ...Object.keys(free).filter(id => id !== preferredId).sort((a, b) => free[b] - free[a])].filter(id => id && id !== l.toId);
+      for (const id of order) {
+        const take = Math.min(left, free[id] || 0);
+        if (!(take > 0)) continue;
+        free[id] -= take; left -= take;
+        out.push({ ...l, fromId: id, cents: take });
+        if (left <= 0) break;
+      }
+      if (left > 0) out.push({ ...l, fromId: order[0] || '', cents: left });
+    }
+    return out;
   };
   // 發薪週期：最近一次發薪日（含今天）到下次發薪日前一天；發薪日超過該月天數時用月底
   const payCycle = (today, payday) => {
@@ -413,7 +452,7 @@ const Planning = (() => {
     const out = (level, text, tag, action, transfer) => {
       const shown = level === 'ok' || row.shortfallCents > 0 ? undefined : action;
       // 收入不夠是結構性的附帶說明，放最後一行，不搶結論與直接原因
-      const lines = [...[].concat(text), ...(row.shortfallCents > 0 ? [`收入只夠分配 ${fmt(row.allocatedCents)}（需要 ${fmt(row.requestedCents)}）`] : [])];
+      const lines = [...[].concat(text), ...(row.shortfallCents > 0 ? [`${row.fromSavedCents > 0 ? '收入加現有閒錢' : '收入'}只夠分配 ${fmt(row.allocatedCents)}（需要 ${fmt(row.requestedCents)}）`] : [])];
       return { level, tag: level === 'ok' ? undefined : (row.shortfallCents > 0 ? '收入不夠分配' : tag), text: lines.join('；'), lines, action: shown, ...(shown && transfer ? { transfer: true } : {}) };
     };
     const target = row.allocatedCents;
@@ -567,14 +606,14 @@ const Planning = (() => {
     return { level, headline, fixes, segments, savingCents, shortfallCents, emergency: { months: emergency.coverageMonths, targetMonths: emergency.targetMonths, gapCents: emergency.gapCents } };
   };
   // 首頁「本期轉帳」總覽（唯一算法）：應轉總額、理想 vs 實際可分配、來源帳戶夠不夠轉
-  //   理想＝各用途想要的（requestedCents）；實際＝收入真的分得到的（allocatedCents）；差＝收入不夠的部分
+  //   理想＝各用途想要的（requestedCents）；實際＝收入分到的＋現有閒錢補的（allocatedCents，topUpAllocation）；差＝兩者都補不到的部分
   //   groups＝[{ from, totalCents }]（依來源帳戶）；sourceFreeCents[from]＝該來源帳戶可自由動用的錢，不夠的記在 lacks
   const transferSummary = ({ allocation, groups = [], sourceFreeCents = {}, mustCents = 0, saveCents = 0 }) => {
     const idealCents = allocation.rows.reduce((s, r) => s + r.requestedCents, 0);
     const actualCents = allocation.totalAllocatedCents;
     const lacks = groups.filter(g => g.from in sourceFreeCents && g.totalCents > Math.max(0, sourceFreeCents[g.from]))
       .map(g => ({ from: g.from, totalCents: g.totalCents, freeCents: Math.max(0, sourceFreeCents[g.from]), lackCents: g.totalCents - Math.max(0, sourceFreeCents[g.from]) }));
-    return { totalCents: mustCents + saveCents, mustCents, saveCents, idealCents, actualCents, gapCents: Math.max(0, idealCents - actualCents), lacks };
+    return { totalCents: mustCents + saveCents, mustCents, saveCents, idealCents, actualCents, fromSavedCents: allocation.fromSavedCents || 0, gapCents: Math.max(0, idealCents - actualCents), lacks };
   };
   // 成本目標的已存金額取自指定帳戶餘額；同帳戶先保留緊急預備金目標，再依期限先後分給各目標，同一筆錢不重複計算
   const poolGoalSavings = (goals, balances, reservedByAccount = {}) => {
@@ -776,5 +815,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();

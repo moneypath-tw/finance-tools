@@ -651,7 +651,7 @@ const App = (() => {
     const fixedFreedCents = Math.max(0, fixedExpense - fixedRequestedCents);
     const savingCents = Math.max(sameAccount ? 0 : recurring.fixedSavingCents, Math.ceil(rateIncome * rateUsed) - emergencyMonthlyCents - goalMonthlyCents, 0);
     const recommendedSavingCents = emergencyMonthlyCents + goalMonthlyCents + savingCents;
-    const allocation = Planning.allocateMonthly({
+    const baseAllocation = Planning.allocateMonthly({
       incomeCents: plannedIncome, livingCents: expenses.livingCents, fixedExpenseCents: fixedRequestedCents,
       emergencyMonthlyCents, savingCents: savingCents + fixedFreedCents, livingAccountId: config.dashboard.livingAccountId, fixedExpenseAccountId: config.dashboard.fixedExpenseAccountId,
       emergencyAccountId, savingsAccountId, goals: goals.filter(g => !g.invalid),
@@ -660,9 +660,6 @@ const App = (() => {
       emergencyMainRoomCents: config.dashboard.emergencyExtraAccountId && config.dashboard.emergencyMainCapCents > 0
         ? Math.max(0, config.dashboard.emergencyMainCapCents - Math.max(0, balanceAtCycleStart(emergencyAccountId, facts.cycle, balances, { items: recurring.items }) - (spendNeed[emergencyAccountId] || 0))) : null
     });
-    // 每日生活費＝分配表給生活費的錢＋分配完沒有用途的錢，跟分配表、生活費狀態是同一個數字
-    const spendableCents = (allocation.rows.find(r => r.key === 'living')?.allocatedCents || 0) + allocation.unallocatedCents;
-    const assessed = Planning.assessMonthlySavings({ incomeCents: plannedIncome, fixedExpenseCents: fixedExpense, fixedSavingCents: recurring.fixedSavingCents, actualIncomeCents: actualIncome, actualExpenseCents: actualExpense, daysInMonth, recommendedSavingCents, spendableCents, targetRate: rateUsed });
     // 存款分佈（錢在哪裡）：與上面 reserved 同一份需求與順序，生活費需求＝spendNeed 扣掉固定部分
     const livingNeedByAccount = Object.fromEntries(Object.entries(spendNeed).map(([id, c]) => [id, Math.max(0, c - (facts.fixedNeedByAccount[id] || 0))]));
     const moneyMap = Planning.moneyMap({
@@ -671,9 +668,19 @@ const App = (() => {
       bufferNeedByAccount: Object.fromEntries(fixedFloorsNow(recurring).map(f => [f.accountId, f.bufferCents || 0])),
       goalSavedByAccount: goals.reduce((m, g) => { m[g.accountId] = (m[g.accountId] || 0) + g.savedCents; return m; }, {})
     });
+    // 實際額不只看收入（2026-12-11）：收入分不到的用途，先用帳戶裡現有的閒錢補到理想（Planning.topUpAllocation）。
+    // 閒錢＝可動用帳戶的「可自由動用」合計－本期還沒轉出去的（那些多半就是這期收入，還躺在薪轉帳戶），同一筆錢不算兩次
+    const pendingCents = facts.noData ? 0 : Planning.transferPlan({ rows: baseAllocation.rows, stayAccountIds: facts.incomeAccountIds, accounts: facts.transferFacts, spendingNeed: spendNeedNow(plan, facts, baseAllocation.rows.find(r => r.key === 'living')?.allocatedCents) })
+      .transfers.reduce((s, t) => s + t.remainingCents, 0);
+    const spareCents = facts.noData ? 0 : Math.max(0, moneyMap.totals.freeCents - pendingCents);
+    const allocation = Planning.topUpAllocation(baseAllocation, spareCents);
+    // 每日生活費＝分配表給生活費的錢＋分配完沒有用途的錢，跟分配表、生活費狀態是同一個數字
+    const spendableCents = (allocation.rows.find(r => r.key === 'living')?.allocatedCents || 0) + allocation.unallocatedCents;
+    const assessed = Planning.assessMonthlySavings({ incomeCents: plannedIncome, fixedExpenseCents: fixedExpense, fixedSavingCents: recurring.fixedSavingCents, actualIncomeCents: actualIncome, actualExpenseCents: actualExpense, daysInMonth, recommendedSavingCents, spendableCents, targetRate: rateUsed });
     return {
       ...assessed, moneyMap, rolling, rateUsed, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
-      emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, plan, facts, fixedRequestedCents, fixedFreedCents,
+      // allocation＝補過閒錢的本期分配（狀態、轉帳、每日生活費用）；baseAllocation＝只看收入的每月結構（首頁結論、收入夠不夠用）
+      emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, baseAllocation, plan, facts, fixedRequestedCents, fixedFreedCents,
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
       savingFloorCents: emergencyMonthlyCents + goalMonthlyCents + (sameAccount ? 0 : recurring.fixedSavingCents),
       // 月度餘裕＝收入扣掉固定支出、生活費與全部應儲蓄（含成本目標），負數表示計畫超支
@@ -1017,7 +1024,7 @@ const App = (() => {
     const monthlyFlex = savingsHealth.monthlyFlexCents;
     const progress = allocationStatuses(savingsHealth);
     const { spendAccounts } = savingsHealth.facts;
-    const fundedSavingCents = allocation.rows.filter(r => r.key !== 'fixed' && r.key !== 'living').reduce((s, r) => s + r.allocatedCents, 0);
+    const fundedSavingCents = savingsHealth.baseAllocation.rows.filter(r => r.key !== 'fixed' && r.key !== 'living').reduce((s, r) => s + r.allocatedCents, 0);
     const accountSelect = (value, onchange) => el('select', { onchange }, config.accountProfiles.map(a => el('option', { value: a.id, text: a.name, selected: value === a.id ? 'selected' : undefined })));
     const requiredSettings = el('details', { class: 'compact-settings' }, [
       el('summary', { text: '必備分配帳戶' }),
@@ -1210,7 +1217,7 @@ const App = (() => {
     ].filter(Boolean);
     const accountNotice = accountWarnings.length ? el('div', { class: 'estimate-notice editor-only' }, accountWarnings.map(text => el('p', { text }))) : null;
     // 結論模式只給結論與解方（使用者不在乎過程）：一句結論、分配長條、最多 3 件要做的事；計算過程收進「怎麼算的」
-    const verdict = Planning.homeVerdict({ allocation, emergency: savingsHealth.emergency });
+    const verdict = Planning.homeVerdict({ allocation: savingsHealth.baseAllocation, emergency: savingsHealth.emergency });
     const { result: healthResult, linkedGoal, noGoal } = healthAssessment();
     const goalLine = healthResult.ok && !noGoal ? `${linkedGoal?.label || '主要目標'}：每月至少準備 ${Money.formatTWD(healthResult.monthlyGoalContribution)}` : null;
     const goalRisks = healthResult.ok ? healthResult.risks.filter(r => r.severity === 'high' && r.code.startsWith('GOAL')).map(r => r.text) : [];
@@ -1221,23 +1228,28 @@ const App = (() => {
     // 轉帳不跟「要做的事」搶前 3 名，全部列在自己的區塊
     const transfers = savingsHealth.facts.noData ? [] : progress.transfers.transfers;
     // 轉帳資料：來源／目的／金額／用途標籤；租屋繳租日放進標籤，逐筆說明不顯示（結論＋數字就夠）
-    // 來源帳戶：薪轉帳戶；目的地就是薪轉帳戶（或沒有薪轉帳戶）時，改從「可自由動用」最多的其他帳戶轉（Planning.moneyMap 的 freeCents）
-    const freeRows = savingsHealth.moneyMap.rows.filter(r => r.freeCents > 0).sort((a, b) => b.freeCents - a.freeCents);
-    const sourceFor = (toId) => {
-      const mainId = savingsHealth.facts.mainIncome?.accountId;
-      if (mainId && mainId !== toId) return accountName(mainId);
-      const alt = freeRows.find(r => r.id !== toId);
-      return alt ? alt.name : '其他帳戶';
-    };
+    // 來源帳戶（Planning.assignSources）：先薪轉帳戶，它可自由動用的錢不夠再從其他帳戶（Planning.moneyMap 的 freeCents）補，付款用先分
     const shortDate = (date) => date.slice(5).replace('-', '/');
-    const mustLines = transfers.filter(t => t.mustCents > 0).map(t => ({
-      from: sourceFor(t.accountId), to: accountName(t.accountId), cents: t.mustCents,
-      // 租屋要寫明繳租日：錢要在這天前到位
-      chips: [...t.mustPurposes, ...savingsHealth.facts.rentDue.filter(r => r.accountId === t.accountId).map(r => `${shortDate(r.date)} 繳租`)]
-    }));
-    const saveLines = transfers.filter(t => t.saveCents > 0).map(t => ({
-      from: sourceFor(t.accountId), to: accountName(t.accountId), cents: t.saveCents, chips: t.savePurposes
-    }));
+    // 每個目的帳戶的理想 vs 實際（緊急預備金分兩帳戶時，差額記在第二個帳戶）：還差的、由現有閒錢補的各標一個小標籤
+    const idealGap = {};
+    allocation.rows.forEach(r => {
+      const parts = r.splits || [{ accountId: r.accountId }];
+      const g = (idealGap[parts[parts.length - 1].accountId] ||= { shortCents: 0, savedCents: 0 });
+      g.shortCents += r.shortfallCents; g.savedCents += r.fromSavedCents || 0;
+    });
+    const gapChips = (id) => [idealGap[id]?.savedCents > 0 ? `含閒錢 ${Money.formatTWD(idealGap[id].savedCents)}` : null, idealGap[id]?.shortCents > 0 ? `離理想差 ${Money.formatTWD(idealGap[id].shortCents)}` : null].filter(Boolean);
+    const sourced = Planning.assignSources({
+      preferredId: savingsHealth.facts.mainIncome?.accountId || '',
+      freeById: Object.fromEntries(savingsHealth.moneyMap.rows.map(r => [r.id, r.freeCents])),
+      lines: [
+        ...transfers.filter(t => t.mustCents > 0).map(t => ({ kind: 'must', toId: t.accountId, cents: t.mustCents,
+          // 租屋要寫明繳租日：錢要在這天前到位
+          chips: [...t.mustPurposes, ...savingsHealth.facts.rentDue.filter(r => r.accountId === t.accountId).map(r => `${shortDate(r.date)} 繳租`)] })),
+        ...transfers.filter(t => t.saveCents > 0).map(t => ({ kind: 'save', toId: t.accountId, cents: t.saveCents, chips: [...t.savePurposes, ...gapChips(t.accountId)] }))
+      ]
+    }).map(l => ({ ...l, from: l.fromId ? accountName(l.fromId) : '其他帳戶', to: accountName(l.toId) }));
+    const mustLines = sourced.filter(l => l.kind === 'must');
+    const saveLines = sourced.filter(l => l.kind === 'save');
     // 依來源帳戶分組：一張卡一個來源、一列一個目的地（用途・金額）；付款用排在儲蓄前，儲蓄標明可延後
     const transferGroups = (() => {
       const groups = new Map();
@@ -1256,8 +1268,9 @@ const App = (() => {
       el('p', { class: 'xfer-summary', text: [
         xs.mustCents ? `付款用 ${Money.formatTWD(xs.mustCents)} 先轉` : null,
         xs.saveCents ? `儲蓄 ${Money.formatTWD(xs.saveCents)} 可延到下次發薪` : null,
-        // 理想＝各用途想要的；實際＝收入分得到的（依固定支出→生活費→緊急預備金→儲蓄→目標先後分）
-        xs.gapCents ? `理想 ${Money.formatTWD(xs.idealCents)}，收入只夠分 ${Money.formatTWD(xs.actualCents)}` : null
+        // 理想＝各用途想要的；實際＝收入分得到的＋現有閒錢補的（依固定支出→生活費→緊急預備金→儲蓄→目標先後分）
+        xs.fromSavedCents ? `其中 ${Money.formatTWD(xs.fromSavedCents)} 用現有閒錢補到理想` : null,
+        xs.gapCents ? `理想 ${Money.formatTWD(xs.idealCents)}，實際只能分 ${Money.formatTWD(xs.actualCents)}` : null
       ].filter(Boolean).join('；') }),
       ...xs.lacks.map(l => el('p', { class: 'notice neg', text: `${l.from}可動用 ${Money.formatTWD(l.freeCents)}，不夠轉，差 ${Money.formatTWD(l.lackCents)}` })),
       ...transferGroups.map(g => el('section', { class: 'xfer-group' }, [
@@ -1440,11 +1453,13 @@ const App = (() => {
       el('p', { class: 'notice editor-only allocation-cycle', text: `本期 ${progress.cycle.start.slice(5).replace('-', '/')}～${cycleLastDay(progress.cycle.next)}・第 ${progress.cycle.elapsedDays}／${progress.cycle.totalDays} 天・` + (progress.payday ? `每月 ${progress.payday.day} 日發薪（${progress.payday.name}）` : '尚未設定固定收入，以每月 1 日起算') + '・只計已入帳的帳目' }),
       // 三欄：用途（帳戶小字）／本期分配／狀態；左側色條＝狀態，一眼看出哪列要處理
       el('div', { class: 'table-scroll editor-only' }, [el('table', { class: 'allocation-table' }, [
-        el('thead', {}, [el('tr', {}, [el('th', { text: '用途' }), el('th', { text: '本期分配' }), el('th', { text: '狀態' })])]),
+        el('thead', {}, [el('tr', {}, [el('th', { text: '用途' }), el('th', { text: '實際／理想' }), el('th', { text: '狀態' })])]),
         el('tbody', {}, allocation.rows.map(r => { const st = progress.statuses[r.key]; return el('tr', { class: `allocation-row level-${st.level}` }, [
           el('td', {}, [el('div', { class: 'allocation-label', text: r.label }), el('div', { class: 'allocation-account', text: r.splits ? r.splits.filter(s => s.cents > 0).map(s => `${accountName(s.accountId)} ${Money.formatTWD(s.cents)}`).join('＋') : accountName(r.accountId) }),
             !r.required ? el('div', { class: 'allocation-account', text: `目標 ${Money.formatTWD(r.targetCents)}・已有 ${Money.formatTWD(r.savedCents)}・${r.targetMonth} 前` }) : null]),
-          el('td', { class: 'mono allocation-amount', text: Money.formatTWD(r.allocatedCents) }),
+          // 實際（大字）＋理想（小字，沒達理想或有用閒錢補時才列）
+          el('td', { class: 'mono allocation-amount' }, [document.createTextNode(Money.formatTWD(r.allocatedCents)),
+            r.shortfallCents > 0 || r.fromSavedCents > 0 ? el('div', { class: 'allocation-ideal', text: [`理想 ${Money.formatTWD(r.requestedCents)}`, r.fromSavedCents > 0 ? `含閒錢 ${Money.formatTWD(r.fromSavedCents)}` : null].filter(Boolean).join('・') }) : null]),
           el('td', { class: `allocation-status status-${st.level}` }, (st.lines || [st.text]).slice(0, 1).map((line, i) => el('div', { class: i ? 'status-detail' : 'status-headline' }, [i || !st.tag ? null : el('span', { class: `status-tag tag-${st.level}`, text: st.tag }), document.createTextNode(line)])))
         ]); }))
       ])]),
