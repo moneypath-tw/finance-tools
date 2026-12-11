@@ -790,6 +790,64 @@ test('首頁指定帳戶被刪除時載入會改回第一個帳戶，不讓整�
   assert.equal(V.validateWorkspace(workspace).valid, true);
 });
 
+// 一切更新可溯及既往（使用者 2026-12-12）：git 905633c／acac3fe 形狀的舊存檔（帳戶名稱陣列、帳目以名稱指定帳戶）
+// Values built inside the app's vm realm fail deepStrictEqual's prototype check; compare plain copies
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const legacyWorkspace = () => {
+  const config = structuredClone(api.DEFAULT_CONFIG);
+  config.accounts = ['華南', '合作', '現金'];
+  config.accountProfiles = [{ id: 'cash', name: '現金', nature: 'cash', initialBalanceCents: 0 }, { id: 'bank', name: '主要銀行' }];
+  delete config.dashboard.summaryCards;
+  delete config.dashboard.livingSpendAccountIds;
+  const ledger = { schemaVersion: 2, entries: [
+    { id: 'e1', date: '2026-08-01', type: 'income', category: null, account: '華南', amountCents: 3000000, incomeSource: 'salary', essential: null, reimbursable: null },
+    { id: 'e2', date: '2026-08-02', type: 'transfer', fromAccount: '華南', toAccount: '主要銀行', amountCents: 500000 },
+    { id: 'f1', date: '2026-11-03', type: 'income', floating: true, nature: '接案', category: null, account: '現金', currency: 'TWD', rateToTWD: 1, amountCents: 120000, incomeSource: null, essential: false, reimbursable: false, status: 'realized', note: '' }
+  ] };
+  return { config, ledger, scenarios: structuredClone(api.DEFAULT_SCENARIOS) };
+};
+
+test('舊存檔以帳戶名稱記帳：正規化後補成帳戶並換成 ID，整份可載入且資料不少', () => {
+  const V = api.Validation;
+  const ws = legacyWorkspace();
+  assert.equal(V.validateWorkspace(ws).valid, false, '舊名稱「華南」不在帳戶設定裡，未正規化時會被拒');
+  assert.ok(V.normalizeWorkspace(ws, api.DEFAULT_CONFIG) > 0);
+  assert.equal(V.validateWorkspace(ws).valid, true);
+  assert.equal('accounts' in ws.config, false);
+  const hua = ws.config.accountProfiles.find(a => a.name === '華南');
+  assert.deepEqual(plain(hua), { id: 'legacy-1', name: '華南', nature: 'checking', initialBalanceCents: 0 });
+  // 沒被引用的舊名稱（合作）不硬塞成帳戶；已存在的名稱（現金）不重建
+  assert.equal(ws.config.accountProfiles.some(a => a.name === '合作'), false);
+  assert.equal(ws.config.accountProfiles.filter(a => a.name === '現金').length, 1);
+  const [e1, e2, f1] = ws.ledger.entries;
+  assert.equal(e1.account, 'legacy-1');
+  assert.equal(e2.fromAccount, 'legacy-1');
+  assert.equal(e2.toAccount, 'bank');
+  assert.equal(f1.account, 'cash');
+  // 帳目缺的欄位補成讀取時本來就採用的意義，金額不動
+  assert.deepEqual([e1.currency, e1.rateToTWD, e1.status, e1.note, e1.amountCents], ['TWD', 1, 'realized', '', 3000000]);
+  // 帳戶缺欄位補預設，但活存利率不補（沒填＝沒資料）
+  const bank = ws.config.accountProfiles.find(a => a.id === 'bank');
+  assert.deepEqual([bank.nature, bank.initialBalanceCents, 'ratePct' in bank, 'rateAbovePct' in bank], ['checking', 0, false, false]);
+  // 首頁設定與摘要卡補回目前格式
+  assert.deepEqual(plain(ws.config.dashboard.summaryCards.map(c => c.id)), plain(api.DEFAULT_CONFIG.dashboard.summaryCards.map(c => c.id)));
+  assert.deepEqual(plain(ws.config.dashboard.livingSpendAccountIds), []);
+  // 冪等：再跑一次不再改任何東西
+  const snapshot = JSON.stringify(ws);
+  assert.equal(V.normalizeWorkspace(ws, api.DEFAULT_CONFIG), 0);
+  assert.equal(JSON.stringify(ws), snapshot);
+});
+
+test('最早的存檔只有帳戶名稱陣列：全部轉成帳戶，現金為現金性質', () => {
+  const V = api.Validation;
+  const config = { accounts: ['現金', '郵局'] };
+  const ledger = { entries: [{ id: 'x', date: '2026-07-01', type: 'expense', account: null, amountCents: -100 }] };
+  V.normalizeWorkspace({ config, ledger }, api.DEFAULT_CONFIG);
+  assert.deepEqual(plain(config.accountProfiles.map(a => [a.id, a.name, a.nature])),[['legacy-1', '現金', 'cash'], ['legacy-2', '郵局', 'checking']]);
+  assert.equal(ledger.entries[0].account, null, '沒指定帳戶的舊帳目維持原樣，不亂綁');
+  assert.equal(config.dashboard.livingAccountId, 'legacy-1');
+});
+
 test('預設情境全部通過內容驗證（首頁摘要會把不合法情境標為無法計算）', () => {
   for (const s of api.DEFAULT_SCENARIOS) assert.equal(api.Validation.validateScenario(s).errors.length, 0, s.scenarioId);
 });

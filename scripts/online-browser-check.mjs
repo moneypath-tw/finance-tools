@@ -460,6 +460,32 @@ try {
   const in3 = new Date(); const expectMonth = `${in3.getFullYear() + 3} 年 ${String(in3.getMonth() + 1).padStart(2, '0')} 月`;
   check('target time: every scenario has the age/years/month picker; 3 years ahead kept after reload', missingTarget.length === 0 && targetTyped && targetView.mode === 'years' && targetView.value === '3' && targetView.note?.startsWith(expectMonth), JSON.stringify({ missingTarget, targetTyped, targetView, expectMonth }));
 
+  // legacy save (2026-12-12, every update applies to old data): accounts stored as a name array, entries naming the
+  // account instead of its id, no summary cards. Load → edit the old floating entry → save → reload must keep it all
+  const oldSaveConfig = structuredClone(sampleConfig);
+  oldSaveConfig.accounts = ['華南', '示範帳戶A'];
+  delete oldSaveConfig.dashboard?.summaryCards;
+  const oldSaveLedger = { ...sampleLedger, entries: [...sampleLedger.entries,
+    { id: 'legacy-inc', date: `${ymBack(1)}-05`, type: 'income', category: null, account: '華南', amountCents: 3000000, incomeSource: 'salary', essential: null, reimbursable: null },
+    { id: 'legacy-float', date: `${ymBack(1)}-20`, type: 'expense', floating: true, nature: '旅遊', category: null, account: '華南', amountCents: -500000, incomeSource: null, essential: false, reimbursable: false }] };
+  await go(`${base}/README.md`);
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ ...envelope, config: oldSaveConfig, ledger: oldSaveLedger }))}); localStorage.removeItem('finance-tools.workspace.rejected'); true`);
+  await go(`${base}/index.html`);
+  const legacyEdit = await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click(); const box = document.querySelector('#floating-view');
+    const row = box.querySelector('tr[data-entry-id="legacy-float"]'); if (!row) return { row: false };
+    [...row.querySelectorAll('button')].find(b => b.textContent === '編輯').click();
+    const acc = box.querySelector('select[aria-label=綁定帳戶]')?.value;
+    box.querySelector('input[type=number]').value = '4500'; [...box.querySelectorAll('button')].find(b => b.textContent === '儲存修改').click();
+    return { row: true, acc }; })()`);
+  await go(`${base}/index.html`);
+  const legacyAfter = await evaluate(`(() => { const ws = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')); const c = ws.config, by = (id) => ws.ledger.entries.find(e => e.id === id);
+    return { rejected: localStorage.getItem('finance-tools.workspace.rejected') !== null, accounts: 'accounts' in c, hua: c.accountProfiles.find(a => a.name === '華南')?.id,
+      inc: by('legacy-inc')?.account, float: [by('legacy-float')?.account, by('legacy-float')?.amountCents, by('legacy-float')?.status].join('|'),
+      floats: ws.ledger.entries.filter(e => e.id === 'legacy-float').length, cards: (c.dashboard.summaryCards || []).length }; })()`);
+  check('legacy save (account names, no summary cards): loads, old floating entry edits and survives reload with account ids',
+    legacyEdit.row && legacyEdit.acc === 'legacy-1' && !legacyAfter.rejected && !legacyAfter.accounts && legacyAfter.hua === 'legacy-1' && legacyAfter.inc === 'legacy-1'
+    && legacyAfter.float === 'legacy-1|-450000|realized' && legacyAfter.floats === 1 && legacyAfter.cards > 0, JSON.stringify({ legacyEdit, legacyAfter }));
+
   // 5. framing: a page that embeds the app gets replaced by the app itself
   await go(`${base}/README.md`);
   await evaluate(`document.body.innerHTML = '<iframe src="index.html" width="400" height="300"></iframe>'; true`);

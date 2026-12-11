@@ -48,9 +48,11 @@ const App = (() => {
   const restoreWorkspace = (saved) => {
     if (!saved || typeof saved !== "object") return false;
     const nextConfig = migrateConfig(saved.config && typeof saved.config === "object" ? saved.config : {});
-    lastRestoreErrors = saved.ledger ? Validation.validateLedger(saved.ledger).errors : [{ path: 'ledger', message: '缺少帳本' }];
+    // 複製後再轉格式：載入被拒時另存的備份要是原始存檔
+    const nextLedger = saved.ledger && typeof saved.ledger === "object" ? structuredClone(saved.ledger) : saved.ledger;
+    Validation.normalizeWorkspace({ config: nextConfig, ledger: nextLedger }, DEFAULT_CONFIG);
+    lastRestoreErrors = nextLedger ? Validation.validateLedger(nextLedger).errors : [{ path: 'ledger', message: '缺少帳本' }];
     if (lastRestoreErrors.length) return false;
-    const nextLedger = saved.ledger;
     const nextScenarios = (Array.isArray(saved.scenarios) ? saved.scenarios : structuredClone(DEFAULT_SCENARIOS)).map(Validation.normalizeScenario);
     // 舊版欄位：FIRE 的第二套薪資分配、寫死的自備款與無來源的參考值都已移除
     for (const s of nextScenarios) for (const key of ['allocationPercents', 'downPaymentCurrentCents', 'downPaymentRequiredCents', 'referenceNote']) delete s[key];
@@ -136,23 +138,8 @@ const App = (() => {
     for (const [k, v] of Object.entries(defaults)) if (obj[k] === undefined) obj[k] = v;
     return obj;
   };
-  const ensureAccountProfiles = () => {
-    if (!Array.isArray(config.accountProfiles) || !config.accountProfiles.length) {
-      const legacy = Array.isArray(config.accounts) ? config.accounts : [];
-      config.accountProfiles = legacy.map((name, i) => ({ id: `legacy-${i + 1}`, name, nature: name === '現金' ? 'cash' : 'checking', initialBalanceCents: 0 }));
-    }
-    delete config.accounts;
-    for (const entry of ledger.entries || []) {
-      const matched = config.accountProfiles.find(a => a.name === entry.account);
-      if (matched) entry.account = matched.id;
-    }
-    for (const flow of config.recurringCashFlows) {
-      const matched = config.accountProfiles.find(a => a.name === flow.accountId);
-      if (matched) flow.accountId = matched.id;
-      const fromMatched = config.accountProfiles.find(a => a.name === flow.fromAccountId);
-      if (fromMatched) flow.fromAccountId = fromMatched.id;
-    }
-  };
+  // 舊資料轉成目前格式只寫在 Validation.normalizeWorkspace；畫面使用前再跑一次（剛刪帳戶、剛匯入帳本時）
+  const ensureCurrentShape = () => Validation.normalizeWorkspace({ config, ledger }, DEFAULT_CONFIG);
   const accountName = (idOrName) => config.accountProfiles.find(a => a.id === idOrName || a.name === idOrName)?.name || idOrName || '—';
   const ensureSavingsAccount = (fromAccountId) => {
     let target = config.accountProfiles.find(a => a.id !== fromAccountId && ['savings', 'earmarked', 'investment'].includes(a.nature)) || config.accountProfiles.find(a => a.id !== fromAccountId);
@@ -163,42 +150,6 @@ const App = (() => {
     return target.id;
   };
   const recurringKinds = { salary: '正職薪資', part_time: '兼職薪資', freelance: '接案收入', other_income: '其他收入', fixed_expense: '固定支出' };
-  const ensureDashboard = () => {
-    const first = config.accountProfiles[0]?.id || null;
-    config.dashboard = fillDefaults(config.dashboard, { scenarioSelections: {}, scenarioAccountMap: {}, scenarioTargetMonths: {}, targetInputModes: {} });
-    for (const key of ['scenarioSelections', 'scenarioAccountMap', 'scenarioTargetMonths', 'targetInputModes']) if (!config.dashboard[key] || typeof config.dashboard[key] !== 'object' || Array.isArray(config.dashboard[key])) config.dashboard[key] = {};
-    // 選進分配的成本目標要有自己的月份；沒有時會跟著健檢目標月份變，改健檢日期會悄悄改動分配（2026-10-22 紅隊）。
-    // 補上目前實際使用的月份，數字不變、之後兩者分開
-    for (const [id, on] of Object.entries(config.dashboard.scenarioSelections)) if (on && !Validation.isValidMonth(config.dashboard.scenarioTargetMonths[id]) && Validation.isValidMonth(config.quickPlan?.goalTargetMonth)) config.dashboard.scenarioTargetMonths[id] = config.quickPlan.goalTargetMonth;
-    const valid = (id) => config.accountProfiles.some(a => a.id === id);
-    for (const { key, field, fallback } of ALLOCATION_PURPOSES) {
-      if (valid(config.dashboard[field])) continue;
-      // 緩衝預備金沿用改版前的預設：有固定儲蓄就用它轉入的帳戶，否則跟緊急預備金同帳戶
-      const fromFlow = key === 'saving' ? config.recurringCashFlows.find(f => f.type === 'saving' && f.active !== false)?.accountId : null;
-      config.dashboard[field] = [fromFlow, fallback && config.dashboard[fallback]].find(valid) || first;
-    }
-    // 生活費現金帳戶（空＝不使用）；刪掉的帳戶或跟生活費帳戶相同時改回不使用
-    const cashId = config.dashboard.livingCashAccountId;
-    config.dashboard.livingCashAccountId = valid(cashId) && cashId !== config.dashboard.livingAccountId ? cashId : '';
-    // 第二個緊急預備金帳戶（空＝不使用）；刪掉的帳戶或跟主帳戶相同時改回不使用
-    const extraId = config.dashboard.emergencyExtraAccountId;
-    config.dashboard.emergencyExtraAccountId = valid(extraId) && extraId !== config.dashboard.emergencyAccountId ? extraId : '';
-    // 主帳戶的緊急預備金上限（分，0＝不設上限）：主帳戶放滿後每月轉入才改進第二個帳戶
-    const capCents = config.dashboard.emergencyMainCapCents;
-    config.dashboard.emergencyMainCapCents = Number.isInteger(capCents) && capCents > 0 ? capCents : 0;
-    // 固定支出緩衝月數：整數、在 PLANNING_RULES 範圍內，否則用預設
-    const fb = PLANNING_RULES.fixedBufferMonths, months = config.dashboard.fixedBufferMonths;
-    config.dashboard.fixedBufferMonths = Number.isInteger(months) && months >= fb.min && months <= fb.max ? months : fb.default;
-    // 計入生活花費的帳戶（空＝自動判斷）；刪掉的帳戶在載入時移除
-    config.dashboard.livingSpendAccountIds = (Array.isArray(config.dashboard.livingSpendAccountIds) ? config.dashboard.livingSpendAccountIds : []).filter(valid);
-    if (!Array.isArray(config.dashboard.summaryCards)) config.dashboard.summaryCards = structuredClone(DEFAULT_CONFIG.dashboard.summaryCards);
-    config.dashboard.summaryCards = config.dashboard.summaryCards.filter(card => card && typeof card === 'object').map((card, index) => ({
-      id: String(card.id || `custom-${index}`), source: String(card.source || 'monthlyFlex'),
-      label: String(card.label || '摘要'), visible: card.visible !== false, builtIn: card.builtIn === true
-    }));
-    // 改版後新增的內建卡補進舊存檔；內建卡不能刪只能隱藏，所以缺少就代表存檔早於該卡
-    for (const card of DEFAULT_CONFIG.dashboard.summaryCards) if (!config.dashboard.summaryCards.some(c => c.id === card.id)) config.dashboard.summaryCards.push(structuredClone(card));
-  };
   // 帳戶餘額的唯一算法：有帳戶核對紀錄的帳戶，以最近一次（今天以前）核對的餘額為準，再加上核對日之後的帳目；
   // 沒核對過的帳戶＝期初餘額＋全部帳目。核對當天的帳目視為已含在核對餘額裡。
   // 回傳的 snapshotDates[id] 給 balanceAtCycleStart 用（核對日前的本期變動要從計畫推回去）
@@ -209,7 +160,7 @@ const App = (() => {
     return out;
   };
   const getAccountBalances = (includeProjected = false) => {
-    ensureAccountProfiles();
+    ensureCurrentShape();
     const snap = latestSnapshotByAccount();
     const balances = Object.fromEntries(config.accountProfiles.map(a => [a.id, snap[a.id] ? snap[a.id].cents : (a.initialBalanceCents || 0)]));
     for (const entry of ledger.entries) {
@@ -284,7 +235,7 @@ const App = (() => {
     scenario.repayment = fillDefaults(scenario.repayment, STUDENT_LOAN_REPAYMENT_DEFAULTS);
     // The default list is frozen and shared; each save gets its own copy before anything is added.
     if (!Array.isArray(scenario.repayment.billedLoans) || Object.isFrozen(scenario.repayment.billedLoans)) scenario.repayment.billedLoans = [...(scenario.repayment.billedLoans || [])];
-    ensureAccountProfiles(); ensureDashboard();
+    ensureCurrentShape();
     if (!config.accountProfiles.some(a => a.id === scenario.repayment.accountId)) scenario.repayment.accountId = config.dashboard.fixedExpenseAccountId || config.accountProfiles[0]?.id || '';
     // Each restored semester now follows a leave gap, so graduation moves half a year later per gap.
     scenario.repayment.graduationAge += REFERENCE_DATA.twStudentLoan.semesterYears * Money.migrateLeaveMarks(scenario.periods);
@@ -330,7 +281,7 @@ const App = (() => {
   };
   const ensureMortgageSettings = (scenario) => {
     scenario.mortgage = fillDefaults(scenario.mortgage, MORTGAGE_DEFAULTS);
-    ensureAccountProfiles(); ensureDashboard();
+    ensureCurrentShape();
     if (!config.accountProfiles.some(a => a.id === scenario.mortgage.accountId)) scenario.mortgage.accountId = config.dashboard.fixedExpenseAccountId || config.accountProfiles[0]?.id || '';
     return scenario.mortgage;
   };
@@ -601,7 +552,7 @@ const App = (() => {
   };
   // 每月計畫的唯一算法：摘要卡、建議分配表都讀這裡的結果
   const currentMonthSavingsHealth = (now = new Date()) => {
-    ensureAccountProfiles(); ensureDashboard();
+    ensureCurrentShape();
     const plan = monthlyPlan();
     const { recurring, expenses, hasRecurringIncome } = plan;
     const plannedIncome = plan.incomeCents;
@@ -697,7 +648,7 @@ const App = (() => {
     return flow;
   };
   const materializeDueRecurringEntries = (now = new Date()) => {
-    ensureAccountProfiles();
+    ensureCurrentShape();
     const currentYm = Money.ym(now);
     const summary = recurringSummary();
     // 過去月份只補一次（最多回補 maxBackfillMonths 個月）；本月每次都重算，固定項目月中改動才會反映到本月預測
@@ -1011,7 +962,7 @@ const App = (() => {
   const renderAllocationDashboard = () => {
     const root = $('#allocation-dashboard');
     if (!root) return;
-    ensureAccountProfiles(); ensureDashboard();
+    ensureCurrentShape();
     const q = config.quickPlan;
     const balances = getAccountBalances();
     const savingsHealth = currentMonthSavingsHealth();
@@ -1572,7 +1523,7 @@ const App = (() => {
 
   // ================= 帳本 Tab =================
   const renderLedgerForm = () => {
-    ensureAccountProfiles();
+    ensureCurrentShape();
     const wrap = $('#ledger-form');
     wrap.innerHTML = '';
     const typeSel = el('select', { id: 'f-type' }, [
@@ -1911,7 +1862,7 @@ const App = (() => {
   const renderPersonalSettings = () => {
     const box = $('#personal-settings');
     if (!box) return;
-    ensureAccountProfiles();
+    ensureCurrentShape();
     box.innerHTML = '';
     const numField = (label, value, onchange) => numberField(label, value, onchange, 'field');
     // 利率欄空白＝沒填（undefined），不當成 0%，免得把沒填的帳戶當成最低利率而建議搬走
@@ -2552,7 +2503,8 @@ const App = (() => {
       amountInput.value = String(Math.abs(editing.amountCents) / 100);
       accSel.value = editing.account;
       noteInput.value = editing.note || '';
-      flowField.style.display = 'none';
+      // Old entries are edited with the same current fields as new ones, including the recurring-flow link
+      fillFlows();
       status.textContent = `正在編輯 ${editing.date} 這筆，改完按「儲存修改」。`;
     }
     const startEdit = (id) => { editingFloatingId = id; renderFloating(); $('#floating-view')?.scrollIntoView({ block: 'start' }); };
@@ -2564,20 +2516,18 @@ const App = (() => {
       if (!Validation.isValidDate(dateInput.value)) { status.textContent = '請選擇日期。'; return; }
       if (!accSel.value) { status.textContent = '請先在個人設定新增帳戶，浮動收支要綁定帳戶才算得進餘額與核對。'; return; }
       const type = typeSel.value;
-      if (editing) {
-        Object.assign(editing, { type, nature: natureSel.value, date: dateInput.value, account: accSel.value,
-          amountCents: Money.toCents(type === 'expense' ? -yuan : yuan), essential: type === 'expense' ? false : null,
-          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim() });
+      const linked = linkableFlowEvents(type).find(ev => ev.id === flowSel.value);
+      const finish = () => {
         editingFloatingId = null;
+        // 浮動帳目也改變帳戶餘額，快照推算的轉帳要跟著重算（與帳本表單、刪除同一做法）
         syncInferredTransfers();
         IO.markDirty();
         renderLedger();
-        return;
-      }
-      const linked = linkableFlowEvents(type).find(ev => ev.id === flowSel.value);
+      };
       if (linked) {
-        // 與帳本表單的「對應固定項目」同一做法：取代同 id 的預測帳目，不另加浮動帳目（否則固定支出與浮動各算一次）
-        ledger.entries = ledger.entries.filter(e => e.id !== linked.id);
+        // 與帳本表單的「對應固定項目」同一做法：取代同 id 的預測帳目，不另加浮動帳目（否則固定支出與浮動各算一次）；
+        // 編輯中的舊浮動帳目一併換掉，同一筆錢不會記兩次
+        ledger.entries = ledger.entries.filter(e => e.id !== linked.id && e.id !== editing?.id);
         ledger.entries.push({
           id: linked.id, recurringFlowId: linked.flowId, date: dateInput.value, type,
           category: type === 'income' ? null : '固定支出', account: accSel.value, currency: 'TWD', rateToTWD: 1,
@@ -2585,9 +2535,14 @@ const App = (() => {
           incomeSource: null, essential: type === 'expense' ? linked.item.essential !== false : null, reimbursable: type === 'expense' ? false : null,
           status: 'realized', note: noteInput.value.trim()
         });
-        syncInferredTransfers();
-        IO.markDirty();
-        renderLedger();
+        finish();
+        return;
+      }
+      if (editing) {
+        Object.assign(editing, { type, nature: natureSel.value, date: dateInput.value, account: accSel.value,
+          amountCents: Money.toCents(type === 'expense' ? -yuan : yuan), essential: type === 'expense' ? false : null,
+          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim() });
+        finish();
         return;
       }
       ledger.entries.push({
@@ -2597,10 +2552,7 @@ const App = (() => {
         incomeSource: null, essential: type === 'expense' ? false : null, reimbursable: type === 'expense' ? false : null,
         status: 'realized', note: noteInput.value.trim()
       });
-      // 浮動帳目也改變帳戶餘額，快照推算的轉帳要跟著重算（與帳本表單、刪除同一做法）
-      syncInferredTransfers();
-      IO.markDirty();
-      renderLedger();
+      finish();
     };
     const today = localToday(), monthStart = `${today.slice(0, 7)}-01`;
     const yearAgo = Money.ymd(new Date(+today.slice(0, 4) - 1, +today.slice(5, 7) - 1, +today.slice(8, 10) + 1));
@@ -3219,7 +3171,7 @@ const App = (() => {
   };
 
   const offerScenarioForAllocation = (scenario) => {
-    ensureDashboard();
+    ensureCurrentShape();
     if (!confirm(`是否立即將「${scenario.label}」加入首頁本月資金分配？`)) return;
     config.dashboard.scenarioSelections[scenario.scenarioId] = true;
     config.dashboard.scenarioAccountMap[scenario.scenarioId] = config.dashboard.livingAccountId || config.accountProfiles[0]?.id || "";
@@ -3409,7 +3361,7 @@ const App = (() => {
         else if (data.entries) {
           const checked = Validation.validateImported(data, 'ledger');
           if (!checked.valid) throw new Error('帳本驗證失敗：\n' + checked.errors.map(e => `${e.path} ${e.message}`).join('\n'));
-          ledger = data; renderLedger(); IO.markDirty(); alert('帳本資料已匯入並保存至瀏覽器本機資料');
+          ledger = data; ensureCurrentShape(); renderLedger(); IO.markDirty(); alert('帳本資料已匯入並保存至瀏覽器本機資料');
         }
         else if (data.scenarios) {
           const checked = Validation.validateScenarios(data);
