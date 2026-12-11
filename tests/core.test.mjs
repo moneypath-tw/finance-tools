@@ -2476,3 +2476,9 @@ test('預設設定有第二個緊急預備金帳戶與主帳戶上限欄位', ()
   assert.strictEqual(api.DEFAULT_CONFIG.dashboard.emergencyExtraAccountId, '');
   assert.strictEqual(api.DEFAULT_CONFIG.dashboard.emergencyMainCapCents, 0);
 });
+
+test('app.js 版面：分配表不顯示 0 元拆分，主帳戶上限欄位用等寬字', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(/r\.splits\.filter\(s => s\.cents > 0\)/.test(src), '拆分沒濾掉 0 元');
+  assert.ok(/step: '1', class: 'mono', value: String\(config\.dashboard\.emergencyMainCapCents/.test(src), '上限欄位沒有 mono class');
+});
