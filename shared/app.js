@@ -1217,20 +1217,26 @@ const App = (() => {
     // 轉帳指示依目的帳戶合併（Planning.transferPlan），不再逐列各說一次；其他解方（確認入帳、控制花費）照列
     const habitsView = renderHabits(savingsHealth, recurring, spendAccounts);
     const incomeView = renderIncomeTarget(savingsHealth, recurring);
-    const sourceName = savingsHealth.facts.mainIncome ? accountName(savingsHealth.facts.mainIncome.accountId) : null;
     // 主次分開（Planning.transferPlan 的 mustCents／saveCents）：付款缺額不轉會扣款失敗或沒錢花，先列；儲蓄錢夠再轉。
     // 轉帳不跟「要做的事」搶前 3 名，全部列在自己的區塊
     const transfers = savingsHealth.facts.noData ? [] : progress.transfers.transfers;
     // 轉帳資料：來源／目的／金額／用途標籤；租屋繳租日放進標籤，逐筆說明不顯示（結論＋數字就夠）
-    const fromName = sourceName || '其他帳戶';
+    // 來源帳戶：薪轉帳戶；目的地就是薪轉帳戶（或沒有薪轉帳戶）時，改從「可自由動用」最多的其他帳戶轉（Planning.moneyMap 的 freeCents）
+    const freeRows = savingsHealth.moneyMap.rows.filter(r => r.freeCents > 0).sort((a, b) => b.freeCents - a.freeCents);
+    const sourceFor = (toId) => {
+      const mainId = savingsHealth.facts.mainIncome?.accountId;
+      if (mainId && mainId !== toId) return accountName(mainId);
+      const alt = freeRows.find(r => r.id !== toId);
+      return alt ? alt.name : '其他帳戶';
+    };
     const shortDate = (date) => date.slice(5).replace('-', '/');
     const mustLines = transfers.filter(t => t.mustCents > 0).map(t => ({
-      from: t.stay ? '其他帳戶' : fromName, to: accountName(t.accountId), cents: t.mustCents,
+      from: sourceFor(t.accountId), to: accountName(t.accountId), cents: t.mustCents,
       // 租屋要寫明繳租日：錢要在這天前到位
       chips: [...t.mustPurposes, ...savingsHealth.facts.rentDue.filter(r => r.accountId === t.accountId).map(r => `${shortDate(r.date)} 繳租`)]
     }));
     const saveLines = transfers.filter(t => t.saveCents > 0).map(t => ({
-      from: fromName, to: accountName(t.accountId), cents: t.saveCents, chips: t.savePurposes
+      from: sourceFor(t.accountId), to: accountName(t.accountId), cents: t.saveCents, chips: t.savePurposes
     }));
     // 依來源帳戶分組：一張卡一個來源、一列一個目的地（用途・金額）；付款用排在儲蓄前，儲蓄標明可延後
     const transferGroups = (() => {
@@ -1241,8 +1247,19 @@ const App = (() => {
       });
       return [...groups].map(([from, rows]) => ({ from, rows, totalCents: rows.reduce((sum, r) => sum + r.cents, 0) }));
     })();
+    // 總覽（Planning.transferSummary）：應轉總額、理想 vs 實際可分配、來源帳戶可動用的錢夠不夠
+    const sourceFree = Object.fromEntries(savingsHealth.moneyMap.rows.map(r => [r.name, r.freeCents]));
+    const xs = Planning.transferSummary({ allocation, groups: transferGroups, sourceFreeCents: sourceFree,
+      mustCents: mustLines.reduce((s, l) => s + l.cents, 0), saveCents: saveLines.reduce((s, l) => s + l.cents, 0) });
     const transferView = transferGroups.length ? el('div', { class: 'home-transfers' }, [
-      el('h3', { text: '本期轉帳' }),
+      el('h3', { text: `本期應轉 ${Money.formatTWD(xs.totalCents)}` }),
+      el('p', { class: 'xfer-summary', text: [
+        xs.mustCents ? `付款用 ${Money.formatTWD(xs.mustCents)} 先轉` : null,
+        xs.saveCents ? `儲蓄 ${Money.formatTWD(xs.saveCents)} 可延到下次發薪` : null,
+        // 理想＝各用途想要的；實際＝收入分得到的（依固定支出→生活費→緊急預備金→儲蓄→目標先後分）
+        xs.gapCents ? `理想 ${Money.formatTWD(xs.idealCents)}，收入只夠分 ${Money.formatTWD(xs.actualCents)}` : null
+      ].filter(Boolean).join('；') }),
+      ...xs.lacks.map(l => el('p', { class: 'notice neg', text: `${l.from}可動用 ${Money.formatTWD(l.freeCents)}，不夠轉，差 ${Money.formatTWD(l.lackCents)}` })),
       ...transferGroups.map(g => el('section', { class: 'xfer-group' }, [
         el('header', { class: 'xfer-head' }, [el('span', { text: `從${g.from}轉出` }), el('span', { class: 'mono', text: Money.formatTWD(g.totalCents) })]),
         el('ul', { class: 'xfer-rows' }, g.rows.map(r => el('li', {}, [

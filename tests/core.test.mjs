@@ -2482,3 +2482,29 @@ test('app.js 版面：分配表不顯示 0 元拆分，主帳戶上限欄位用�
   assert.ok(/r\.splits\.filter\(s => s\.cents > 0\)/.test(src), '拆分沒濾掉 0 元');
   assert.ok(/step: '1', class: 'mono', value: String\(config\.dashboard\.emergencyMainCapCents/.test(src), '上限欄位沒有 mono class');
 });
+
+test('transferSummary：應轉總額、理想 vs 實際可分配、來源帳戶不夠轉（紅隊情境）', () => {
+  const P = api.Planning;
+  // 收入不夠：理想 > 實際，差額＝各列 shortfall 合計
+  const allocation = P.allocateMonthly({ incomeCents: 3000000, fixedExpenseCents: 1000000, livingCents: 1500000, emergencyMonthlyCents: 500000, savingCents: 300000 });
+  const s = P.transferSummary({ allocation, groups: [{ from: '薪轉戶', totalCents: 800000 }], sourceFreeCents: { '薪轉戶': 500000 }, mustCents: 300000, saveCents: 500000 });
+  assert.strictEqual(s.totalCents, 800000);
+  assert.strictEqual(s.idealCents, 3300000);
+  assert.strictEqual(s.actualCents, 3000000);
+  assert.strictEqual(s.gapCents, 300000);
+  assert.strictEqual(JSON.stringify(s.lacks), JSON.stringify([{ from: '薪轉戶', totalCents: 800000, freeCents: 500000, lackCents: 300000 }]));
+  // 收入夠、來源夠：沒有差額、沒有不夠轉；不認得的來源（其他帳戶）不檢查；負的可動用當 0
+  const ok = P.transferSummary({ allocation: P.allocateMonthly({ incomeCents: 5000000, fixedExpenseCents: 1000000, livingCents: 1500000, emergencyMonthlyCents: 500000, savingCents: 300000 }),
+    groups: [{ from: '薪轉戶', totalCents: 800000 }, { from: '其他帳戶', totalCents: 9 }], sourceFreeCents: { '薪轉戶': 800000 }, saveCents: 800000 });
+  assert.strictEqual(ok.gapCents, 0);
+  assert.strictEqual(ok.lacks.length, 0);
+  assert.strictEqual(P.transferSummary({ allocation, groups: [{ from: 'A', totalCents: 1 }], sourceFreeCents: { A: -50 } }).lacks[0].freeCents, 0);
+});
+
+test('app.js 首頁本期轉帳：顯示應轉總額、理想 vs 實際、來源不是目的地本身', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(/Planning\.transferSummary\(/.test(src), '首頁沒用 transferSummary');
+  assert.ok(/本期應轉 \$\{Money\.formatTWD\(xs\.totalCents\)\}/.test(src), '標題沒有應轉總額');
+  assert.ok(/理想 \$\{/.test(src) && /收入只夠分/.test(src), '沒有理想 vs 實際');
+  assert.ok(/mainId && mainId !== toId/.test(src) && /freeRows\.find\(r => r\.id !== toId\)/.test(src), '來源帳戶可能等於目的地');
+});
