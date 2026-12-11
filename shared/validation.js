@@ -337,7 +337,7 @@ const Validation = (() => {
         delete map[id]; repaired++;
       });
     }
-    // 首頁指定帳戶被刪除時改回第一個帳戶（與 app.js 的 ensureDashboard 相同規則）
+    // 首頁指定帳戶被刪除時改回第一個帳戶（與下方 normalizeDashboard 相同規則）
     const accountIds = (data.config.accountProfiles || []).map(a => a?.id).filter(Boolean);
     for (const key of ALLOCATION_PURPOSES.map(p => p.field)) {
       if (dashboard[key] === undefined || dashboard[key] === null || accountIds.includes(dashboard[key])) continue;
@@ -397,6 +397,99 @@ const Validation = (() => {
     return repaired;
   };
 
+  // 舊資料轉成目前格式的唯一入口（2026-12-12 使用者：一切更新可溯及既往）。
+  // 載入、匯入、畫面使用前都呼叫這一個；只補缺的欄位、把舊帳戶名稱換成 ID，不刪使用者資料。
+  // 刻意不補的欄位：活存利率 ratePct／rateAbovePct（沒填＝沒資料，補 0 會被當成最低利率而建議搬走）。
+  // 就地修改 data（{ config, ledger }），回傳補值與換算筆數（首頁設定每次重新整理，不計入）。
+  const normalizeWorkspace = (data, defaults) => {
+    let changed = 0;
+    if (!data || typeof data !== 'object') return changed;
+    const config = data.config && typeof data.config === 'object' && !Array.isArray(data.config) ? data.config : null;
+    const entries = Array.isArray(data.ledger?.entries) ? data.ledger.entries.filter(e => e && typeof e === 'object') : [];
+    if (config) {
+      if (!Array.isArray(config.accountProfiles)) { config.accountProfiles = []; changed++; }
+      const profiles = config.accountProfiles;
+      const flows = (Array.isArray(config.recurringCashFlows) ? config.recurringCashFlows : []).filter(f => f && typeof f === 'object');
+      const entryKeys = ['account', 'fromAccount', 'toAccount'], flowKeys = ['accountId', 'fromAccountId'];
+      // 最早的存檔只有 config.accounts（名稱陣列）：沒有帳戶設定時全部轉成帳戶；
+      // 已有帳戶設定時只轉帳目或固定項目還在用的名稱，否則那幾筆會因帳戶不存在讓整份工作區被拒
+      const legacy = Array.isArray(config.accounts) ? config.accounts.filter(n => typeof n === 'string' && n) : [];
+      const used = new Set([...entries.flatMap(e => entryKeys.map(k => e[k])), ...flows.flatMap(f => flowKeys.map(k => f[k]))]);
+      const known = (key) => profiles.some(a => a && (a.id === key || a.name === key));
+      const wanted = profiles.length ? legacy.filter(n => used.has(n)) : legacy;
+      for (const name of wanted) {
+        if (known(name)) continue;
+        let id = `legacy-${legacy.indexOf(name) + 1}`;
+        while (profiles.some(a => a?.id === id)) id += '-1';
+        profiles.push({ id, name, nature: name === '現金' ? 'cash' : 'checking', initialBalanceCents: 0 }); changed++;
+      }
+      if ('accounts' in config) { delete config.accounts; changed++; }
+      for (const a of profiles) {
+        if (!a || typeof a !== 'object') continue;
+        if (a.name === undefined && typeof a.id === 'string') { a.name = a.id; changed++; }
+        if (a.nature === undefined) { a.nature = a.name === '現金' ? 'cash' : 'checking'; changed++; }
+        if (a.initialBalanceCents === undefined) { a.initialBalanceCents = 0; changed++; }
+      }
+      // 帳目與固定項目一律存帳戶 ID；舊版存的是名稱（轉帳的轉出、轉入也是）
+      const toId = (target, key) => {
+        const v = target[key];
+        if (typeof v !== 'string' || !v || profiles.some(a => a?.id === v)) return;
+        const hit = profiles.find(a => a?.name === v);
+        if (hit && typeof hit.id === 'string') { target[key] = hit.id; changed++; }
+      };
+      entries.forEach(e => entryKeys.forEach(k => toId(e, k)));
+      flows.forEach(f => flowKeys.forEach(k => toId(f, k)));
+      normalizeDashboard(config, defaults);
+    }
+    // 帳目：最早版本就有的欄位手改或匯入時缺了，補上與讀取時相同意義的值（數字不變）
+    for (const e of entries) {
+      if (e.currency === undefined) { e.currency = 'TWD'; changed++; }
+      if (e.currency === 'TWD' && e.rateToTWD === undefined) { e.rateToTWD = 1; changed++; }
+      if (e.status === undefined && e.type !== 'wishlist') { e.status = 'realized'; changed++; }
+      if (e.note === undefined) { e.note = ''; changed++; }
+    }
+    return changed;
+  };
+
+  // 首頁各用途帳戶與卡片：帳戶被刪、舊存檔沒有的設定，補成目前規則下的值（原 app.js ensureDashboard）
+  const normalizeDashboard = (config, defaults) => {
+    const profiles = config.accountProfiles;
+    const flows = Array.isArray(config.recurringCashFlows) ? config.recurringCashFlows : [];
+    const first = profiles[0]?.id || null;
+    const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    if (!isObj(config.dashboard)) config.dashboard = {};
+    const d = config.dashboard;
+    for (const key of ['scenarioSelections', 'scenarioAccountMap', 'scenarioTargetMonths', 'targetInputModes']) if (!isObj(d[key])) d[key] = {};
+    // 選進分配的成本目標要有自己的月份；沒有時會跟著健檢目標月份變，改健檢日期會悄悄改動分配（2026-10-22 紅隊）。
+    // 補上目前實際使用的月份，數字不變、之後兩者分開
+    for (const [id, on] of Object.entries(d.scenarioSelections)) if (on && !isValidMonth(d.scenarioTargetMonths[id]) && isValidMonth(config.quickPlan?.goalTargetMonth)) d.scenarioTargetMonths[id] = config.quickPlan.goalTargetMonth;
+    const valid = (id) => profiles.some(a => a?.id === id);
+    for (const { key, field, fallback } of ALLOCATION_PURPOSES) {
+      if (valid(d[field])) continue;
+      // 緩衝預備金沿用改版前的預設：有固定儲蓄就用它轉入的帳戶，否則跟緊急預備金同帳戶
+      const fromFlow = key === 'saving' ? flows.find(f => f?.type === 'saving' && f.active !== false)?.accountId : null;
+      d[field] = [fromFlow, fallback && d[fallback]].find(valid) || first;
+    }
+    // 生活費現金帳戶與第二個緊急預備金帳戶是選用的（空＝不使用）；刪掉的帳戶或跟主帳戶相同時改回不使用
+    d.livingCashAccountId = valid(d.livingCashAccountId) && d.livingCashAccountId !== d.livingAccountId ? d.livingCashAccountId : '';
+    d.emergencyExtraAccountId = valid(d.emergencyExtraAccountId) && d.emergencyExtraAccountId !== d.emergencyAccountId ? d.emergencyExtraAccountId : '';
+    // 主帳戶的緊急預備金上限（分，0＝不設上限）：主帳戶放滿後每月轉入才改進第二個帳戶
+    d.emergencyMainCapCents = integer(d.emergencyMainCapCents) && d.emergencyMainCapCents > 0 ? d.emergencyMainCapCents : 0;
+    // 固定支出緩衝月數：整數、在 PLANNING_RULES 範圍內，否則用預設
+    const fb = PLANNING_RULES.fixedBufferMonths;
+    d.fixedBufferMonths = integer(d.fixedBufferMonths) && d.fixedBufferMonths >= fb.min && d.fixedBufferMonths <= fb.max ? d.fixedBufferMonths : fb.default;
+    // 計入生活花費的帳戶（空＝自動判斷）；刪掉的帳戶移除
+    d.livingSpendAccountIds = (Array.isArray(d.livingSpendAccountIds) ? d.livingSpendAccountIds : []).filter(valid);
+    const builtIn = defaults?.dashboard?.summaryCards || [];
+    if (!Array.isArray(d.summaryCards)) d.summaryCards = structuredClone(builtIn);
+    d.summaryCards = d.summaryCards.filter(isObj).map((card, index) => ({
+      id: String(card.id || `custom-${index}`), source: String(card.source || 'monthlyFlex'),
+      label: String(card.label || '摘要'), visible: card.visible !== false, builtIn: card.builtIn === true
+    }));
+    // 改版後新增的內建卡補進舊存檔；內建卡不能刪只能隱藏，所以缺少就代表存檔早於該卡
+    for (const card of builtIn) if (!d.summaryCards.some(c => c.id === card.id)) d.summaryCards.push(structuredClone(card));
+  };
+
   const validateImported = (data, kind) => {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return { valid: false, errors: [error('', 'INVALID_ROOT', 'JSON 根節點必須是物件')], warnings: [] };
     if (!integer(data.schemaVersion)) return { valid: false, errors: [error('schemaVersion', 'MISSING_VERSION', '資料缺少整數 schemaVersion')], warnings: [] };
@@ -404,5 +497,5 @@ const Validation = (() => {
     return { valid: true, errors: [], warnings: [] };
   };
 
-  return { LIMITS, finite, isValidDate, isValidMonth, normalizeScenario, validateQuickPlan, validateLedger, validateScenario, validateScenarios, validateWage, validateRecurringFlows, validateWorkspace, repairWorkspace, validateImported };
+  return { LIMITS, finite, isValidDate, isValidMonth, normalizeScenario, validateQuickPlan, validateLedger, validateScenario, validateScenarios, validateWage, validateRecurringFlows, validateWorkspace, repairWorkspace, normalizeWorkspace, validateImported };
 })();
