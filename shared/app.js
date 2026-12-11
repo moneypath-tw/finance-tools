@@ -1546,6 +1546,7 @@ const App = (() => {
   };
 
   let lastRateByCurrency = {}; // session 記憶，不持久化
+  let editingFloatingId = null; // 浮動收支表單正在編輯的帳目 id；null＝新增模式
   // 前一個月初到下個月底的固定項目排程，供新增帳目「對應固定項目」選擇
   const linkableFlowEvents = (type) => {
     const t = new Date(), ymd = (y, m, d) => Money.ymd(new Date(y, m, d));
@@ -2494,6 +2495,23 @@ const App = (() => {
     fillFlows();
     const noteInput = el('input', { type: 'text', placeholder: '備註（例如案名、買了什麼）', 'aria-label': '備註' });
     const status = el('p', { class: 'notice', role: 'status' });
+    // 編輯已送出的紀錄：帶回表單、存回同一筆（同 id），不是刪掉重記；被刪掉的帳目自動退回新增模式
+    const editing = editingFloatingId ? ledger.entries.find(e => e.id === editingFloatingId && e.floating) : null;
+    if (!editing) editingFloatingId = null;
+    if (editing) {
+      typeSel.value = editing.type;
+      fillNatures();
+      if (![...natureSel.options].some(o => o.value === editing.nature)) natureSel.append(el('option', { value: editing.nature, text: editing.nature }));
+      natureSel.value = editing.nature;
+      dateInput.value = editing.date;
+      amountInput.value = String(Math.abs(editing.amountCents) / 100);
+      accSel.value = editing.account;
+      noteInput.value = editing.note || '';
+      flowField.style.display = 'none';
+      status.textContent = `正在編輯 ${editing.date} 這筆，改完按「儲存修改」。`;
+    }
+    const startEdit = (id) => { editingFloatingId = id; renderFloating(); $('#floating-view')?.scrollIntoView({ block: 'start' }); };
+    const cancelEdit = () => { editingFloatingId = null; renderFloating(); };
     const add = () => {
       const yuan = Number(amountInput.value);
       // 0.001 passes "> 0" but rounds to 0 cents; an unbound entry never reaches balances or reconcile
@@ -2501,6 +2519,16 @@ const App = (() => {
       if (!Validation.isValidDate(dateInput.value)) { status.textContent = '請選擇日期。'; return; }
       if (!accSel.value) { status.textContent = '請先在個人設定新增帳戶，浮動收支要綁定帳戶才算得進餘額與核對。'; return; }
       const type = typeSel.value;
+      if (editing) {
+        Object.assign(editing, { type, nature: natureSel.value, date: dateInput.value, account: accSel.value,
+          amountCents: Money.toCents(type === 'expense' ? -yuan : yuan), essential: type === 'expense' ? false : null,
+          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim() });
+        editingFloatingId = null;
+        syncInferredTransfers();
+        IO.markDirty();
+        renderLedger();
+        return;
+      }
       const linked = linkableFlowEvents(type).find(ev => ev.id === flowSel.value);
       if (linked) {
         // 與帳本表單的「對應固定項目」同一做法：取代同 id 的預測帳目，不另加浮動帳目（否則固定支出與浮動各算一次）
@@ -2524,6 +2552,8 @@ const App = (() => {
         incomeSource: null, essential: type === 'expense' ? false : null, reimbursable: type === 'expense' ? false : null,
         status: 'realized', note: noteInput.value.trim()
       });
+      // 浮動帳目也改變帳戶餘額，快照推算的轉帳要跟著重算（與帳本表單、刪除同一做法）
+      syncInferredTransfers();
       IO.markDirty();
       renderLedger();
     };
@@ -2545,7 +2575,8 @@ const App = (() => {
         el('div', { class: 'field' }, [el('label', { text: '金額' }), amountInput]),
         el('div', { class: 'field' }, [el('label', { text: '綁定帳戶' }), accSel]),
         el('div', { class: 'field wide' }, [el('label', { text: '備註' }), noteInput]),
-        el('button', { class: 'btn primary', text: '新增浮動收支', onclick: add })
+        el('button', { class: 'btn primary', text: editing ? '儲存修改' : '新增浮動收支', onclick: add }),
+        editing ? el('button', { type: 'button', class: 'btn', text: '取消編輯', onclick: cancelEdit }) : null
       ]),
       status,
       el('div', { class: 'health-grid' }, [
@@ -2566,11 +2597,11 @@ const App = (() => {
       ])]) : null,
       list.length ? el('details', {}, [el('summary', { text: `浮動收支明細（${list.length} 筆）` }), el('div', { class: 'table-scroll' }, [el('table', {}, [
         el('thead', {}, [el('tr', {}, ['日期', '性質', '帳戶', '金額', '備註', ''].map(h => el('th', { text: h })))]),
-        el('tbody', {}, list.map(e => el('tr', { 'data-entry-id': e.id }, [el('td', { text: e.date }),
+        el('tbody', {}, list.map(e => el('tr', { 'data-entry-id': e.id, class: e.id === editingFloatingId ? 'editing' : null }, [el('td', { text: e.date }),
           el('td', { text: `${e.type === 'income' ? '收入' : '支出'}｜${e.nature}` }), el('td', { text: accountName(e.account) }),
           el('td', { class: e.amountCents < 0 ? 'neg mono' : 'mono', text: Money.formatTWD(Money.entryTWDCents(e) ?? 0) }),
           el('td', { text: e.note || '' }),
-          el('td', {}, [el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])])))
+          el('td', {}, [el('button', { type: 'button', class: 'btn small', text: '編輯', onclick: () => startEdit(e.id) }), el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])])))
       ])])]) : null
     );
   };

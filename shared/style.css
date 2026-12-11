@@ -630,3 +630,5 @@ details.card.compact-settings { padding: 12px 20px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+/* 浮動收支明細正在編輯的那一列 */
+tr.editing td { background: var(--accent-soft); }

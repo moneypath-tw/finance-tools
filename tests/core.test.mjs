@@ -2508,3 +2508,13 @@ test('app.js 首頁本期轉帳：顯示應轉總額、理想 vs 實際、來源
   assert.ok(/理想 \$\{/.test(src) && /收入只夠分/.test(src), '沒有理想 vs 實際');
   assert.ok(/mainId && mainId !== toId/.test(src) && /freeRows\.find\(r => r\.id !== toId\)/.test(src), '來源帳戶可能等於目的地');
 });
+
+test('floating detail rows are editable in place (2026-12-11)', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  // edit writes back to the same entry object (same id), never delete + re-add
+  assert.match(src, /if \(editing\) \{\s*Object\.assign\(editing, \{/);
+  assert.match(src, /text: '編輯', onclick: \(\) => startEdit\(e\.id\)/);
+  assert.match(src, /editing \? '儲存修改' : '新增浮動收支'/);
+  // an entry deleted while being edited must drop back to add mode
+  assert.match(src, /if \(!editing\) editingFloatingId = null;/);
+});
