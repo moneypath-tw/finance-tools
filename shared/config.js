@@ -16,6 +16,18 @@ const PLANNING_RULES = {
   habitIncrease: { minCents: 50000, ratio: 0.2 }, // 分類比平常多花至少 500 元且多 20% 才提醒，免得小波動一直跳
   defaultMaxWeeklyWorkHours: 40, // 工時上限預設＝勞基法每週正常工時（REFERENCE_DATA.twLaborStandards），使用者可改
   defaultMonthlyWorkHours: 160, // 月薪換算時薪、缺月工時時的預設
+  // 壓力情境的唯一來源：目標健檢三情境（Planning.assess）與房貸升息試算都從這裡取數，不在程式內另寫數字。
+  // inflationDelta／returnDelta 加在使用者輸入上；returnRate 有值時直接取代報酬率。
+  // 通膨只往偏移方向夾在 inflationBounds 內（調降時不低於 min、調升時不高於 max），未偏移的情境不夾
+  stressCases: {
+    goal: [
+      { key: 'favorable', label: '有利', inflationDelta: -0.005, incomeFactor: 1, returnDelta: 0.02 },
+      { key: 'base', label: '基準', inflationDelta: 0, incomeFactor: 1, returnDelta: 0 },
+      { key: 'stress', label: '壓力', inflationDelta: 0.015, incomeFactor: 0.8, returnRate: 0 }
+    ],
+    inflationBounds: { min: -0.99, max: 0.20 },
+    loanRateShocks: [0.01, 0.02] // 房貸試算的升息幅度（年利率加幾個百分點）
+  },
   maxBackfillMonths: 24 // 固定項目開啟時最多補算幾個過去月份；防存檔標記異常或裝置時間錯誤時一次產生數萬筆帳目
 };
 
