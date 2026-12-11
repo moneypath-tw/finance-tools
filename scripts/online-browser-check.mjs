@@ -394,6 +394,20 @@ try {
   await go(`${base}/index.html`);
   const floating = await evaluate(`(() => { const all = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.filter(x => x.floating), e = all[0]; return { n: all.length, e: e && [e.type, e.nature, e.account, e.amountCents, e.date].join('|'), view: document.querySelector('#floating-view')?.textContent.includes('支出｜旅遊') }; })()`);
   check('floating form refuses an amount that rounds to 0 cents', tinyStatus.includes('大於 0') && floating.n === 1, JSON.stringify({ tinyStatus, n: floating.n }));
+  // editing a submitted floating entry (2026-12-11) writes back to the same id instead of adding a row; edit twice and
+  // restore 30,000 so later checks see the same data. Second pass reloads first: the edit state must not survive a reload
+  const editFloat = (yuan, note) => evaluate(`(() => { document.querySelector('[data-tab=ledger]').click(); const box = document.querySelector('#floating-view');
+    [...box.querySelectorAll('tr[data-entry-id] button')].find(b => b.textContent === '編輯').click();
+    const before = box.querySelector('input[type=number]').value, save = [...box.querySelectorAll('button')].find(b => b.textContent === '儲存修改');
+    box.querySelector('input[type=number]').value = '${yuan}'; box.querySelector('input[aria-label=備註]').value = '${note}'; save.click();
+    const all = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.filter(x => x.floating);
+    return { before, n: all.length, id: all[0]?.id, cents: all[0]?.amountCents, note: all[0]?.note, nature: all[0]?.nature, addBack: [...box.querySelectorAll('button')].some(b => b.textContent === '新增浮動收支') }; })()`);
+  const floatId = await evaluate(`JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.find(x => x.floating)?.id`);
+  const edit1 = await editFloat(28000, '改過');
+  await go(`${base}/index.html`);
+  const edit2 = await editFloat(30000, '');
+  check('floating entry edits in place: same id, new amount and note, form back to add mode', edit1.before === '30000' && edit1.n === 1 && edit1.id === floatId && edit1.cents === -2800000 && edit1.note === '改過' && edit1.nature === '旅遊' && edit1.addBack
+    && edit2.before === '28000' && edit2.n === 1 && edit2.id === floatId && edit2.cents === -3000000, JSON.stringify({ edit1, edit2 }));
   const afterFloat = await spendView();
   check('floating expense saved from its own block, listed by nature, and kept out of living spend', floating.e === `expense|旅遊|acc-card|-3000000|${ymBack(1)}-15` && floating.view && afterFloat.slider === '15000' && !afterFloat.button && afterFloat.hint, JSON.stringify({ ...floating, button: afterFloat.button }));
 
