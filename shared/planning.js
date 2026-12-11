@@ -667,6 +667,51 @@ const Planning = (() => {
     const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
     return { rows, totals: { fixedCents: sum('fixedCents'), livingCents: sum('livingCents'), emergencyCents: sum('emergencyCents'), goalCents: sum('goalCents'), bufferCents: sum('bufferCents'), freeCents: sum('freeCents'), lockedCents: sum('lockedCents'), debtCents: sum('debtCents'), fixedLackCents: sum('fixedLackCents'), livingLackCents: sum('livingLackCents') } };
   };
+  // 活存利率比較（2026-12-11）：利率全由使用者自己填（不內建銀行利率表，避免過時）。
+  //   rows＝moneyMap.rows；rates＝{ 帳戶id: { ratePct, capCents, abovePct } }，只放可動用、非信用卡、有填利率的帳戶。
+  //   本期固定、生活費、目標已存的錢留在原帳戶（占該帳戶最底層額度）；可搬的是可自由動用＋緩衝＋緊急預備金。
+  //   依利率由高到低把可搬的錢填進各帳戶的額度（優惠上限內一層、超過上限一層），同利率先填回原本就在那裡的錢，避免無意義搬動。
+  const depositRateAdvice = ({ rows, rates, minGainCents = 10000 }) => {
+    const accs = rows.filter(r => rates[r.id] && Number.isFinite(rates[r.id].ratePct)).map((r) => {
+      const { ratePct, capCents = 0, abovePct } = rates[r.id];
+      const cap = capCents > 0 ? Math.round(capCents) : Infinity;
+      const stay = Math.max(0, r.fixedCents + r.livingCents + r.goalCents);
+      const movable = Math.max(0, r.freeCents + r.bufferCents + r.emergencyCents);
+      return { id: r.id, name: r.name, row: r, ratePct, cap, abovePct: Number.isFinite(abovePct) ? abovePct : ratePct, stay, movable, target: 0 };
+    });
+    // 一年利息（分）：上限內用 ratePct，超過的用 abovePct
+    const interest = (a, bal) => (Math.min(bal, a.cap) * a.ratePct + Math.max(0, bal - a.cap) * a.abovePct) / 100;
+    const tiers = accs.flatMap((a) => {
+      const room1 = Math.max(0, a.cap - a.stay);
+      const now1 = Math.min(a.movable, room1);
+      const list = [{ acc: a, pct: a.ratePct, room: room1, now: now1 }];
+      if (a.cap !== Infinity) list.push({ acc: a, pct: a.abovePct, room: Infinity, now: a.movable - now1 });
+      return list;
+    });
+    let left = accs.reduce((s, a) => s + a.movable, 0);
+    const pcts = [...new Set(tiers.map(t => t.pct))].sort((x, y) => y - x);
+    for (const pct of pcts) {
+      if (left <= 0) break;
+      const group = tiers.filter(t => t.pct === pct);
+      for (const t of group) { const put = Math.min(left, t.room, t.now); t.acc.target += put; t.room -= put; left -= put; }
+      for (const t of group.sort((x, y) => y.now - x.now)) { const put = Math.min(left, t.room); t.acc.target += put; t.room -= put; left -= put; }
+    }
+    const nowCents = Math.round(accs.reduce((s, a) => s + interest(a, a.stay + a.movable), 0));
+    const bestCents = Math.round(accs.reduce((s, a) => s + interest(a, a.stay + a.target), 0));
+    // 轉出順序：先可自由動用、再緩衝、最後緊急預備金；動到預備金就提醒去改設定
+    const outs = accs.filter(a => a.target < a.movable).map(a => ({ a, left: a.movable - a.target }));
+    const ins = accs.filter(a => a.target > a.movable).map(a => ({ a, left: a.target - a.movable }));
+    const moves = [];
+    for (const o of outs) for (const i of ins) {
+      const amt = Math.min(o.left, i.left);
+      if (amt <= 0) continue;
+      moves.push({ fromId: o.a.id, fromName: o.a.name, toId: i.a.id, toName: i.a.name, amountCents: amt });
+      o.left -= amt; i.left -= amt;
+    }
+    const reserveMovedCents = outs.reduce((s, o) => s + Math.min(o.a.row.bufferCents + o.a.row.emergencyCents, Math.max(0, o.a.movable - o.a.target - o.a.row.freeCents)), 0);
+    const gainCents = bestCents - nowCents;
+    return { show: accs.length > 1 && gainCents >= minGainCents && moves.length > 0, accounts: accs.map(a => ({ id: a.id, name: a.name, currentCents: a.stay + a.movable, targetCents: a.stay + a.target })), moves, nowCents, bestCents, gainCents, reserveMovedCents };
+  };
   // 數據對帳檢核（docs/設計架構與計算邏輯.md「數據一致性規範」）：同一件事的兩種算法必須相等，差超過 tolerance（分）就列出。
   //   純函式、只比對已算好的數字；任何一條不成立代表某處算法漂移，首頁會顯示警示，測試用固定資料鎖住「全部成立」。
   const crossChecks = ({ health, balances = {}, periods = [], tolerance = 100 }) => {
@@ -815,5 +860,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
