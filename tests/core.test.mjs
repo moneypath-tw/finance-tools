@@ -340,8 +340,8 @@ test('多帳戶分配先付固定支出，再滿足生活與緊急預備金', ()
     savingCents: 300000, livingAccountId: 'living', fixedExpenseAccountId: 'fixed', emergencyAccountId: 'emergency', savingsAccountId: 'saving',
     goals: [{ key: 'trip', label: '旅行', gapCents: 2400000, months: 12, accountId: 'trip' }]
   });
-  assert.deepEqual(Array.from(result.rows, r => r.accountId), ['fixed', 'living', 'emergency', 'saving', 'trip']);
-  assert.deepEqual(Array.from(result.rows, r => r.allocatedCents), [1200000, 1800000, 100000, 300000, 200000]);
+  assert.deepEqual(Array.from(result.rows, r => r.accountId), ['fixed', 'living', 'emergency', 'trip', 'saving']);
+  assert.deepEqual(Array.from(result.rows, r => r.allocatedCents), [1200000, 1800000, 100000, 200000, 300000]);
   assert.equal(result.unallocatedCents, 1400000);
 });
 
@@ -2842,4 +2842,43 @@ test('savingsRateOf: never above 100%, never below 0, null without income', () =
   assert.equal(Planning.savingsRateOf(600000, 3000000), 0.2);
   assert.equal(Planning.savingsRateOf(-100, 3000000), 0);
   assert.equal(Planning.savingsRateOf(100, 0), null);
+});
+
+test('allocateMonthly: when income runs short, goals are funded before the buffer saving', () => {
+  const { Planning } = api;
+  const r = Planning.allocateMonthly({ incomeCents: 1000000, livingCents: 500000, fixedExpenseCents: 300000, emergencyMonthlyCents: 0, savingCents: 500000, livingAccountId: 'living', fixedExpenseAccountId: 'fixed', emergencyAccountId: 'emergency', savingsAccountId: 'saving', goals: [{ key: 'trip', label: '旅行', gapCents: 1800000, months: 12, accountId: 'trip' }] });
+  const by = (id) => r.rows.find(x => x.accountId === id).allocatedCents;
+  assert.equal(by('trip'), 150000);
+  assert.equal(by('saving'), 50000);
+});
+
+test('savingsBasis: conservative median of recent cycles, planned values when history is short', () => {
+  const { Planning } = api;
+  const rep = (i, e) => ({ incomeCents: i, expenseCents: e, savedCents: i - e });
+  const short = Planning.savingsBasis({ reports: [rep(100, 50)], fixedCents: 20, plannedIncomeCents: 90, plannedLivingCents: 30 });
+  assert.equal(short.ready, false); assert.equal(short.incomeCents, 90); assert.equal(short.livingCents, 30);
+  const b = Planning.savingsBasis({ reports: [rep(100, 60), rep(100, 70), rep(400, 200)], fixedCents: 20, plannedIncomeCents: 999, plannedLivingCents: 999 });
+  assert.equal(b.ready, true); assert.equal(b.incomeCents, 100); assert.equal(b.livingCents, 50);
+  assert.equal(Planning.savingsBasis({ reports: [rep(100, 5), rep(100, 5)], fixedCents: 20, plannedIncomeCents: 1, plannedLivingCents: 1 }).livingCents, 0);
+});
+
+test('realisticSaving: wanted saving is cut to what income minus fixed and living can fund', () => {
+  const { Planning } = api;
+  const r = Planning.realisticSaving({ wantedCents: 1940200, incomeCents: 1647000, fixedCents: 500000, livingCents: 600000 });
+  assert.equal(r.fundableCents, 547000); assert.equal(r.fundedCents, 547000); assert.equal(r.gapCents, 1393200);
+  assert.ok(Math.abs(r.rate - 547000 / 1647000) < 1e-9);
+  const ok = Planning.realisticSaving({ wantedCents: 100000, incomeCents: 1000000, fixedCents: 300000, livingCents: 300000 });
+  assert.equal(ok.gapCents, 0); assert.equal(ok.rate, 0.1);
+  assert.equal(Planning.realisticSaving({ wantedCents: 5, incomeCents: 100, fixedCents: 90, livingCents: 90 }).fundedCents, 0);
+  assert.equal(Planning.realisticSaving({ wantedCents: 5, incomeCents: 0, fixedCents: 0, livingCents: 0 }).rate, null);
+});
+
+test('backtestSavings: each cycle is compared with a forecast from earlier cycles only', () => {
+  const { Planning } = api;
+  const rep = (i, e) => ({ incomeCents: i, expenseCents: e, savedCents: i - e });
+  const r = Planning.backtestSavings({ reports: [rep(100, 50), rep(100, 60), rep(100, 60)] });
+  assert.equal(r.tested, 1); assert.equal(r.hits, 1); assert.equal(r.avgErrorCents, 10);
+  const miss = Planning.backtestSavings({ reports: [rep(100, 90), rep(100, 60), rep(100, 60)] });
+  assert.equal(miss.hits, 0); assert.equal(miss.avgErrorCents, -30);
+  assert.equal(Planning.backtestSavings({ reports: [rep(1, 1)] }).tested, 0);
 });
