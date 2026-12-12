@@ -634,3 +634,6 @@ details.card.compact-settings { padding: 12px 20px; }
 }
 /* 浮動收支明細正在編輯的那一列 */
 tr.editing td { background: var(--accent-soft); }
+
+.flow-picks { display: grid; gap: 8px; }
+.flow-pick { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: 0.875rem; }

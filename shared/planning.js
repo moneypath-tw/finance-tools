@@ -82,6 +82,11 @@ const Planning = (() => {
     const realized = new Set((entries || []).filter(e => e.recurringFlowId && e.status === 'realized').map(e => e.id));
     return Money.flowEvents(items, from, to).filter(ev => ev.type === type && !realized.has(ev.id));
   };
+  // 登記日所在月份的固定項目排程（複選「對應固定項目」用）；日期不合法就回空陣列
+  const flowEventsOfMonth = (events, date) => {
+    const ym = String(date || '').slice(0, 7);
+    return /^\d{4}-\d{2}$/.test(ym) ? (events || []).filter(ev => String(ev.date).slice(0, 7) === ym) : [];
+  };
   // Floating cash flows (entry.floating) in [from, to); omit from/to for all time. Only realized entries count.
   //   rows: per type+nature, largest first; outCents is a positive magnitude; netCents = in − out
   const floatingSummary = (entries, from = '', to = '9999-12-31') => {
@@ -1008,5 +1013,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, flowEventsOfMonth, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
