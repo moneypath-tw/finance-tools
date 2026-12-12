@@ -1477,7 +1477,8 @@ test('收入目標：建議收入恰好付得起支出加應儲蓄（與分配�
   const P = api.Planning;
   const rate = api.PLANNING_RULES.savingsRateTarget;
   for (const [spend, floor] of [[2500000, 300000], [2500000, 1000000], [0, 0]]) {
-    const r = P.requiredIncome({ spendCents: spend, savingFloorCents: floor });
+    const r = P.requiredIncome({ spendCents: spend, savingFloorCents: floor, legacy: true });
+    assert.equal(P.requiredIncome({ spendCents: spend, savingFloorCents: floor }).recommendedCents, spend + floor, `derived ${spend}/${floor}`);
     const saving = Math.max(floor, Math.ceil(r.recommendedCents * rate));
     assert.ok(r.recommendedCents - spend >= saving, `${spend}/${floor}`);
     assert.ok(r.recommendedCents - 1 - spend < Math.max(floor, Math.ceil((r.recommendedCents - 1) * rate)), `minimal ${spend}/${floor}`);
@@ -2315,6 +2316,10 @@ test('crossChecks：同一件事的兩種算法相等才算對得上，漂移會
   // 任一處漂移（建議儲蓄少算 5,000 元）就被點名
   const drift = run({ ...health, recommendedSavingCents: 300000 + 500000 });
   assert.equal(drift.filter(c => !c.ok).map(c => c.id).join(), "saving-sum,flex");
+  // 緩衝月額改由提撥決定時，＝提撥＋補缺；漂移會被點名
+  const prov = { ...health, bufferBasis: 'provision', savingCents: 120000, fixedSavingOtherCents: 0, provision: { monthlyCents: 90000 }, bufferTopUpCents: 30000 };
+  assert.equal(run(prov).filter(c => !c.ok).length, 0);
+  assert.equal(run({ ...prov, bufferTopUpCents: 1 }).filter(c => !c.ok).map(c => c.id).join(), 'provision-sum');
   // 存款分佈少算一塊
   const lost = run({ ...health, moneyMap: { rows, totals: { ...health.moneyMap.totals, freeCents: 0 } } });
   assert.equal(lost.filter(c => !c.ok).map(c => c.id).join(), 'money-map-sum');
@@ -2338,7 +2343,8 @@ test('一致性規範表與 crossChecks 的編號逐條相同（文件不得與�
     recommendedSavingCents: 0, emergencyMonthlyCents: 0, savingCents: 0, goals: [],
     allocation: { totalAllocatedCents: 0, unallocatedCents: 0, incomeCents: 0 },
     moneyMap: { rows: [], totals: { fixedCents: 0, livingCents: 0, emergencyCents: 0, goalCents: 0, freeCents: 0, lockedCents: 0, debtCents: 0 } },
-    monthlyFlexCents: 0, incomeCents: 0, fixedExpenseCents: 0, expenses: { livingCents: 0 }
+    monthlyFlexCents: 0, incomeCents: 0, fixedExpenseCents: 0, expenses: { livingCents: 0 },
+    bufferBasis: 'provision', fixedSavingOtherCents: 0, provision: { monthlyCents: 0 }, bufferTopUpCents: 0
   };
   const period = { total: { livingCents: 0, outflowCents: 0, fixedOutCents: 0 } };
   const actual = Array.from(new Set(api.Planning.crossChecks({ health, periods: [period] }).map(c => c.id.replace(/-\d+$/, '')))).sort();
@@ -2734,4 +2740,28 @@ test('活存利率：驗證擋超出範圍，沒填不算錯；首頁接 Plannin
   const src = fs.readFileSync(path.join(root, 'shared', 'app.js'), 'utf8');
   assert.ok(/depositAdvice: Planning\.depositRateAdvice\(\{ rows: moneyMap\.rows/.test(src));
   assert.ok(/rateAdviceView\(savingsHealth\.depositAdvice\)/.test(src));
+});
+
+test('不規則提撥：滿 3 個月才算；年化均攤、排除一次性／收入／預估；目標＝任意 90 天最大支出', () => {
+  const P = api.Planning;
+  const e = (date, cents, extra = {}) => ({ date, type: 'expense', floating: true, nature: 'medical', amountCents: cents, ...extra });
+  const today = '2026-12-12';
+  // 只有 2 個月紀錄 → 未就緒、不給數字
+  const early = P.irregularProvision({ entries: [e('2026-10-20', 100000)], today });
+  assert.deepEqual([early.ready, early.monthlyCents, early.targetCents], [false, 0, 0]);
+  // 滿 6 個月：總額 600000 / 6 個月 × 12 = 年化 1200000 → 月 100000
+  const entries = [
+    e('2026-06-12', 100000), e('2026-07-01', 200000), e('2026-11-30', 300000),
+    e('2026-08-01', 999999, { oneOff: true }),
+    e('2026-09-01', 999999, { type: 'income' }),
+    e('2026-10-01', 999999, { status: 'projected' }),
+    e('2026-06-12', 500, { floating: false })
+  ];
+  const r = P.irregularProvision({ entries, today });
+  assert.equal(r.ready, true);
+  assert.equal(r.months, 6);
+  assert.equal(r.monthlyCents, 100000);
+  assert.ok(Number.isInteger(r.monthlyCents) && Number.isInteger(r.targetCents));
+  // 7/1 的 200000 與 6/12 的 100000 相距 19 天、同一窗 → 目標至少 300000；11/30 另一窗 300000
+  assert.equal(r.targetCents, 300000);
 });
