@@ -289,6 +289,13 @@ const App = (() => {
   };
   const mortgagePrincipal = (scenario, settings = ensureMortgageSettings(scenario)) => settings.principalMode === 'manual' ? settings.manualPrincipalCents : scenario.loanAmountCents;
   const mortgagePlan = (scenario) => Money.calcMortgageRepayment(mortgagePrincipal(scenario), ensureMortgageSettings(scenario), config.personalBaseline.currentAge);
+  // 升息情境多出的月付（只在房貸已列為固定支出且在還款中時才有）：給堡壘的壓力負債比用，與房貸頁的升息試算同一個來源
+  const mortgageShockExtras = (flows) => {
+    const scenario = scenarios.find(s => s.scenarioId === 'buy_house');
+    if (!scenario || !flows.some(f => f.id === 'system-mortgage-repayment' && f.active !== false)) return [];
+    const settings = ensureMortgageSettings(scenario), principal = mortgagePrincipal(scenario, settings), base = mortgagePlan(scenario).currentPaymentCents;
+    return PLANNING_RULES.stressCases.loanRateShocks.map(shock => Math.max(0, Money.calcMortgageRepayment(principal, { ...settings, annualRate: settings.annualRate + shock }, config.personalBaseline.currentAge).currentPaymentCents - base));
+  };
   const syncMortgageFixedExpense = () => {
     const scenario = scenarios.find(s => s.scenarioId === 'buy_house');
     if (!scenario) return null;
@@ -645,7 +652,7 @@ const App = (() => {
     const survival = Planning.survival({ moneyMapTotals: moneyMap.totals, baseMonthlyCents: plan.expenses.emergencyBaseCents });
     const stress = Planning.stressTest({ baseCents: plan.expenses.emergencyBaseCents, provisionMonthlyCents: provision.ready ? provision.monthlyCents : 0, incomeCents: plannedIncome, startCents: survival.allCents, medicalShockCents: provision.ready ? provision.targetCents : 0 });
     // 債務負擔（還款占收入比、信用債務倍數）與收入集中度：固定收入各來源＋近 12 個月沒綁固定項目的浮動收入
-    const debt = Planning.debtLoad({ flows: recurring.items.map(f => ({ ...f, monthlyCents: f.grossCents })), incomeCents: plannedIncome, creditDebtCents: moneyMap.totals.debtCents });
+    const debt = Planning.debtLoad({ flows: recurring.items.map(f => ({ ...f, monthlyCents: f.grossCents })), incomeCents: plannedIncome, creditDebtCents: moneyMap.totals.debtCents, extraPaymentsCents: mortgageShockExtras(recurring.items) });
     // 補回工時用的實領時薪：第一份有淨額的固定收入，優先用它的月工時（沒填用預設月工時）
     const wageFlow = recurring.items.find(f => f.type === 'income' && f.active !== false && f.netCents > 0);
     const hourlyNetCents = wageFlow ? Math.round(wageFlow.netCents / (Number(wageFlow.income?.monthlyWorkHours) > 0 ? Number(wageFlow.income.monthlyWorkHours) : PLANNING_RULES.defaultMonthlyWorkHours)) : 0;
@@ -971,6 +978,7 @@ const App = (() => {
       el('ul', { class: 'stack-list money-list' }, stressRows),
       el('ul', { class: 'stack-list money-list fortress-debt' }, [
         el('li', {}, [el('span', { text: '債務還款占收入' }), el('span', { class: 'stack-amt mono', text: health.debt.dti === null ? '—' : `${(health.debt.dti * 100).toFixed(1)}%（每月 ${Money.formatTWD(health.debt.paymentCents)}）` })]),
+        ...health.debt.stressed.filter(x => x.extraCents > 0).map(x => el('li', {}, [el('span', { text: '房貸升息後債務還款占收入' }), el('span', { class: 'stack-amt mono', text: x.dti === null ? '—' : `${(x.dti * 100).toFixed(1)}%（多 ${Money.formatTWD(x.extraCents)}）` })])),
         health.debt.creditMultiple ? el('li', {}, [el('span', { text: '信用債務是月收入的' }), el('span', { class: 'stack-amt mono', text: `${health.debt.creditMultiple.toFixed(1)} 倍` })]) : null,
         health.mix.topShare === null ? null : el('li', {}, [el('span', { text: '收入最大來源' }), el('span', { class: 'stack-amt mono', text: `${health.mix.topLabel} ${(health.mix.topShare * 100).toFixed(0)}%` })]),
         health.mix.floatingShare === null ? null : el('li', {}, [el('span', { text: '浮動收入占比' }), el('span', { class: 'stack-amt mono', text: `${(health.mix.floatingShare * 100).toFixed(0)}%` })])

@@ -217,6 +217,16 @@ try {
   check('runway line and stress rows are identical after reload', fort2.line === fort1.line && JSON.stringify(fort2.rows) === JSON.stringify(fort1.rows), JSON.stringify(fort2));
   check('legacy save shows the debt-ratio and income-concentration rows', fort1.rows.some(r => r.startsWith('債務還款占收入')) && fort1.rows.some(r => r.startsWith('收入最大來源') && /\d+%$/.test(r)), JSON.stringify(fort1.rows));
   check('surplus row and make-up hours only appear in a consistent form', fort1.rows.some(r => r.startsWith('超額（可出手）') && /[\d,]+元/.test(r)) && fort1.rows.every(r => !r.includes('小時工時補回') || r.includes('見底')), JSON.stringify(fort1.rows));
+  // 房貸升息接進負債比：存檔裡房貸列為固定支出（已在還款），重載後堡壘要多出「升息後」兩列，且升息後比例 ≥ 現況
+  const origSave = await evaluate(`localStorage.getItem('finance-tools.workspace.v1')`);
+  await evaluate(`(() => { const k = 'finance-tools.workspace.v1', w = JSON.parse(localStorage.getItem(k)); w.scenarios = structuredClone(DEFAULT_SCENARIOS); const h = w.scenarios.find(s => s.scenarioId === 'buy_house'); h.mortgage = { purchaseAge: 20, principalMode: 'manual', manualPrincipalCents: 800000000, includeAsFixedExpense: true }; localStorage.setItem(k, JSON.stringify(w)); return true; })()`);
+  await go(`${base}/index.html`);
+  const fortM = await evaluate(readFortress);
+  const pctOf = (t) => Number((/(\d+(?:\.\d+)?)%/.exec(t) || [])[1]);
+  const baseDti = pctOf(fortM.rows.find(r => r.startsWith('債務還款占收入')) || ''), shockRows = fortM.rows.filter(r => r.startsWith('房貸升息後債務還款占收入'));
+  check('mortgage in use: two rate-shock debt rows appear and are not below the current ratio', shockRows.length === 2 && shockRows.every(r => pctOf(r) >= baseDti && /多 [\d,]+元/.test(r)), JSON.stringify(fortM.rows));
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(origSave)}); true`);
+  await go(`${base}/index.html`);
   // rent paid every 6 months: lump sum on the contract date, monthly average shown in the one-line summary
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');
