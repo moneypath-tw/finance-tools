@@ -77,6 +77,8 @@ const Validation = (() => {
       const label = typeof item.label === "string" && item.label.trim() ? item.label : "未命名項目";
       return { ...item, label, kind, amountCents };
     }) : items;
+    // FIRE 緊急預備金月數預設跟隨首頁；舊存檔月數等於預設的繼續跟隨，改過的維持獨立（數字不變）
+    if (s.calcType === 'fire' && typeof s.followHome !== 'boolean') s.followHome = s.emergencyFundMonths === PLANNING_RULES.emergencyMonths.default;
     if (Array.isArray(s.items)) s.items = normalizeItems(s.items);
     if (Array.isArray(s.itemTemplate)) s.itemTemplate = normalizeItems(s.itemTemplate);
     // 改版前的旅費情境沒有天數／人數：沒改過的內建項目換成新範例（1 人 10 天總額不變）；
@@ -440,6 +442,20 @@ const Validation = (() => {
       entries.forEach(e => entryKeys.forEach(k => toId(e, k)));
       flows.forEach(f => flowKeys.forEach(k => toId(f, k)));
       normalizeDashboard(config, defaults);
+      // 堡壘規劃新增的設定（之後各 PR 讀取；預設值只在這裡定）：
+      // savingMode：緩衝月額算法。舊存檔（已有帳目或固定項目）缺值時採新算法，並標記首次載入要顯示一次新舊差額（可一鍵切回 'legacy'）
+      if (config.savingMode !== 'derived' && config.savingMode !== 'legacy') {
+        const hasData = entries.length > 0 || flows.length > 0;
+        config.savingMode = 'derived'; if (hasData) config.savingModeNoticePending = true; changed++;
+      }
+      if (typeof config.savingModeNoticePending !== 'boolean' && config.savingModeNoticePending !== undefined) { config.savingModeNoticePending = false; changed++; }
+      // stressCases：使用者對 PLANNING_RULES.stressCases 的覆寫，空物件＝全用預設
+      if (!config.stressCases || typeof config.stressCases !== 'object' || Array.isArray(config.stressCases)) { config.stressCases = {}; changed++; }
+      // 固定支出的 debt 旗標：貸款情境產生的流水視為償債；其餘預設否（使用者可手動勾）
+      for (const f of flows) {
+        if (f.type !== 'expense' || typeof f.debt === 'boolean') continue;
+        f.debt = typeof f.source === 'string' && f.source.startsWith('scenario:'); changed++;
+      }
     }
     // 帳目：最早版本就有的欄位手改或匯入時缺了，補上與讀取時相同意義的值（數字不變）
     for (const e of entries) {
@@ -447,6 +463,8 @@ const Validation = (() => {
       if (e.currency === 'TWD' && e.rateToTWD === undefined) { e.rateToTWD = 1; changed++; }
       if (e.status === undefined && e.type !== 'wishlist') { e.status = 'realized'; changed++; }
       if (e.note === undefined) { e.note = ''; changed++; }
+      // 浮動支出的「一次性，不列入提撥」旗標，舊帳目都算經常性
+      if (e.floating && e.type === 'expense' && typeof e.oneOff !== 'boolean') { e.oneOff = false; changed++; }
     }
     return changed;
   };
