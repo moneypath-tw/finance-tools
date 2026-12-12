@@ -646,6 +646,10 @@ const App = (() => {
     const stress = Planning.stressTest({ baseCents: plan.expenses.emergencyBaseCents, provisionMonthlyCents: provision.ready ? provision.monthlyCents : 0, incomeCents: plannedIncome, startCents: survival.allCents, medicalShockCents: provision.ready ? provision.targetCents : 0 });
     // 債務負擔（還款占收入比、信用債務倍數）與收入集中度：固定收入各來源＋近 12 個月沒綁固定項目的浮動收入
     const debt = Planning.debtLoad({ flows: recurring.items.map(f => ({ ...f, monthlyCents: f.grossCents })), incomeCents: plannedIncome, creditDebtCents: moneyMap.totals.debtCents });
+    // 補回工時用的實領時薪：第一份有淨額的固定收入，優先用它的月工時（沒填用預設月工時）
+    const wageFlow = recurring.items.find(f => f.type === 'income' && f.active !== false && f.netCents > 0);
+    const hourlyNetCents = wageFlow ? Math.round(wageFlow.netCents / (Number(wageFlow.income?.monthlyWorkHours) > 0 ? Number(wageFlow.income.monthlyWorkHours) : PLANNING_RULES.defaultMonthlyWorkHours)) : 0;
+    const surplusCents = facts.noData ? 0 : Planning.surplusOf(allocation);
     const since12 = Money.ymd(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()));
     const floating12Cents = ledger.entries.reduce((s, e) => {
       if (e.type !== 'income' || e.recurringFlowId || e.status === 'projected' || !e.date || e.date < since12) return s;
@@ -653,7 +657,7 @@ const App = (() => {
     }, 0);
     const mix = Planning.incomeMix({ fixedIncomes: recurring.items.filter(f => f.type === 'income' && f.active !== false).map(f => ({ label: f.name || f.kind, monthlyCents: Math.max(0, f.netCents || 0) })), floating12Cents });
     return {
-      ...assessed, moneyMap, survival, stress, debt, mix, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
+      ...assessed, moneyMap, survival, stress, debt, mix, surplusCents, hourlyNetCents, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
       // allocation＝補過閒錢的本期分配（狀態、轉帳、每日生活費用）；baseAllocation＝只看收入的每月結構（首頁結論、收入夠不夠用）
       emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, baseAllocation, plan, facts, fixedRequestedCents, fixedFreedCents,
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
@@ -948,16 +952,20 @@ const App = (() => {
   const fortressSection = (health) => {
     const s = health.survival;
     if (!s || s.reserveMonths === null || !health.moneyMap.rows.some(r => r.balanceCents)) return null;
-    const stressRows = health.stress.map(r => el('li', {}, [
-      el('span', { text: r.jobLossMonths ? `失業 ${r.jobLossMonths} 個月＋醫療衝擊` : '收入照舊＋醫療衝擊' }),
-      el('span', { class: `stack-amt mono${r.survived ? '' : ' neg'}`, text: r.survived ? `撐得過，最低 ${Money.formatTWD(r.minCents)}` : `第 ${r.depletedAt} 個月見底，缺 ${Money.formatTWD(r.gapCents)}` })
-    ]));
+    const stressRows = health.stress.map(r => {
+      const hours = r.survived ? 0 : Planning.makeupHours({ gapCents: r.gapCents, hourlyNetCents: health.hourlyNetCents });
+      return el('li', {}, [
+        el('span', { text: r.jobLossMonths ? `失業 ${r.jobLossMonths} 個月＋醫療衝擊` : '收入照舊＋醫療衝擊' }),
+        el('span', { class: `stack-amt mono${r.survived ? '' : ' neg'}`, text: r.survived ? `撐得過，最低 ${Money.formatTWD(r.minCents)}` : `第 ${r.depletedAt} 個月見底，缺 ${Money.formatTWD(r.gapCents)}${hours ? `（約 ${hours} 小時工時補回）` : ''}` })
+      ]);
+    });
     const p = health.provision;
     return el('details', { class: 'compact-settings fortress-check', 'data-collapse-id': 'home-fortress' }, [
       el('summary', { text: '堡壘檢查' }),
       el('ul', { class: 'stack-list money-list' }, [
         el('li', {}, [el('span', { text: '只用預備金可撐' }), el('span', { class: 'stack-amt mono', text: fmtMonths(s.reserveMonths) })]),
-        el('li', {}, [el('span', { text: '用盡全部現金可撐' }), el('span', { class: 'stack-amt mono', text: fmtMonths(s.allMonths) })])
+        el('li', {}, [el('span', { text: '用盡全部現金可撐' }), el('span', { class: 'stack-amt mono', text: fmtMonths(s.allMonths) })]),
+        health.surplusCents > 0 ? el('li', { class: 'fortress-surplus' }, [el('span', { text: '超額（可出手）' }), el('span', { class: 'stack-amt mono', text: Money.formatTWD(health.surplusCents) })]) : null
       ]),
       el('p', { class: 'hint', text: '壓力測試：12 個月逐月推算。' }),
       el('ul', { class: 'stack-list money-list' }, stressRows),
