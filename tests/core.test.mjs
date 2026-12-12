@@ -2892,3 +2892,15 @@ test('backtestSavings: each cycle is compared with a forecast from earlier cycle
   assert.equal(miss.hits, 0); assert.equal(miss.avgErrorCents, -30);
   assert.equal(Planning.backtestSavings({ reports: [rep(1, 1)] }).tested, 0);
 });
+
+test('複選對應固定項目：只列登記日所在月份，日期不合法回空', () => {
+  const P = api.Planning, M = api.Money;
+  const items = M.calcRecurringMonthly([
+    { id: 'rent', type: 'expense', accountId: 'main', amountCents: 800000, dayOfMonth: 5 },
+    { id: 'net', type: 'expense', accountId: 'main', amountCents: 60000, dayOfMonth: 20 }
+  ]).items;
+  const evs = P.linkableFlowEvents({ entries: [], items, type: 'expense', from: '2026-11-01', to: '2027-01-31' });
+  assert.deepEqual([...P.flowEventsOfMonth(evs, '2026-12-14').map(e => e.id)], ['recurring-rent-2026-12', 'recurring-net-2026-12']);
+  assert.equal(P.flowEventsOfMonth(evs, '').length, 0);
+  assert.equal(P.flowEventsOfMonth(evs, '2026-13-01').length, 0);
+});

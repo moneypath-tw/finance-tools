@@ -471,6 +471,16 @@ try {
   const edit2 = await editFloat(30000, '');
   check('floating entry edits in place: same id, new amount and note, form back to add mode', edit1.before === '30000' && edit1.n === 1 && edit1.id === floatId && edit1.cents === -2800000 && edit1.note === '改過' && edit1.nature === '旅遊' && edit1.addBack
     && edit2.before === '28000' && edit2.n === 1 && edit2.id === floatId && edit2.cents === -3000000, JSON.stringify({ edit1, edit2 }));
+  // multi-pick of fixed items (2026-12-13): the list shows only the registration month, two ticks lock the single amount box
+  const multiPick = await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click(); const box = document.querySelector('#floating-view');
+    const set = (x, v) => { x.value = v; x.dispatchEvent(new Event('change', { bubbles: true })); };
+    set(box.querySelector('select[aria-label=浮動收支類型]'), 'expense'); set(box.querySelector('input[type=date]'), '${ymBack(1)}-15');
+    const boxes = [...box.querySelectorAll('.flow-pick input[type=checkbox]')], months = [...box.querySelectorAll('.flow-pick')].map(x => x.textContent.trim().slice(0, 7));
+    boxes.slice(0, 2).forEach(b => { b.checked = true; b.dispatchEvent(new Event('change', { bubbles: true })); });
+    const locked = box.querySelector('input[type=number]').disabled;
+    boxes.forEach(b => { b.checked = false; b.dispatchEvent(new Event('change', { bubbles: true })); });
+    return { n: boxes.length, onlyMonth: months.every(m => m === '${ymBack(1)}'), locked, free: !box.querySelector('input[type=number]').disabled }; })()`);
+  check('floating form lists only the date month of fixed items, multi-tick locks the amount, untick frees it', multiPick.n >= 1 && multiPick.onlyMonth && multiPick.free && (multiPick.n < 2 || multiPick.locked), JSON.stringify(multiPick));
   const afterFloat = await spendView();
   check('floating expense saved from its own block, listed by nature, and kept out of living spend', floating.e === `expense|旅遊|acc-card|-3000000|${ymBack(1)}-15` && floating.view && afterFloat.slider === '15000' && !afterFloat.button && afterFloat.hint, JSON.stringify({ ...floating, button: afterFloat.button }));
 

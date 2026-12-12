@@ -2589,23 +2589,36 @@ const App = (() => {
     const dateInput = el('input', { type: 'date', value: localToday(), 'aria-label': '日期' });
     const amountInput = el('input', { type: 'number', min: '1', step: '1', placeholder: '台幣金額', 'aria-label': '金額（元）' });
     const accSel = el('select', { 'aria-label': '綁定帳戶' }, config.accountProfiles.map(a => el('option', { value: a.id, text: a.name })));
-    // 對應固定項目：選了就是那一筆固定收支的實際入帳（金額可改），同時算已繳款
-    const flowSel = el('select', { 'aria-label': '對應固定項目' });
-    const flowField = el('div', { class: 'field wide' }, [el('label', { text: '對應固定項目（選用）' }), flowSel]);
+    // 對應固定項目：可複選登記日所在月份的固定收支，每勾一筆就登記那一筆的實際入帳，同時算已繳款。
+    // 只勾一筆時金額、帳戶可改；勾兩筆以上各用固定項目自己的日期、金額與帳戶
+    const picked = new Set();
+    const flowList = el('div', { class: 'flow-picks' });
+    const flowField = el('div', { class: 'field wide' }, [el('label', { text: '對應固定項目（選用，可複選）' }), flowList]);
+    const monthEvents = () => Planning.flowEventsOfMonth(linkableFlowEvents(typeSel.value), dateInput.value);
+    const chosenEvents = () => monthEvents().filter(ev => picked.has(ev.id));
     const fillFlows = () => {
-      flowSel.innerHTML = '';
-      flowSel.append(el('option', { value: '', text: '不對應（一般浮動收支）' }));
-      for (const ev of linkableFlowEvents(typeSel.value)) flowSel.append(el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }));
-      flowField.style.display = flowSel.options.length > 1 ? '' : 'none';
+      const evs = monthEvents();
+      for (const id of [...picked]) if (!evs.some(ev => ev.id === id)) picked.delete(id);
+      flowList.innerHTML = '';
+      for (const ev of evs) {
+        const box = el('input', { type: 'checkbox', 'aria-label': `${ev.date} ${ev.item.name || '固定項目'}` });
+        box.checked = picked.has(ev.id);
+        box.addEventListener('change', () => {
+          if (box.checked) picked.add(ev.id); else picked.delete(ev.id);
+          amountInput.disabled = picked.size > 1;
+          if (picked.size !== 1) return;
+          const one = chosenEvents()[0];
+          dateInput.value = one.date;
+          if (one.accountId) accSel.value = one.accountId;
+          amountInput.value = String(one.cents / 100);
+        });
+        flowList.append(el('label', { class: 'flow-pick' }, [box, document.createTextNode(` ${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）`)]));
+      }
+      amountInput.disabled = picked.size > 1;
+      flowField.style.display = evs.length ? '' : 'none';
     };
-    flowSel.addEventListener('change', () => {
-      const ev = linkableFlowEvents(typeSel.value).find(x => x.id === flowSel.value);
-      if (!ev) return;
-      dateInput.value = ev.date;
-      if (ev.accountId) accSel.value = ev.accountId;
-      amountInput.value = String(ev.cents / 100);
-    });
-    typeSel.addEventListener('change', () => { fillNatures(); fillFlows(); });
+    dateInput.addEventListener('change', fillFlows);
+    typeSel.addEventListener('change', () => { picked.clear(); fillNatures(); fillFlows(); });
     fillNatures();
     fillFlows();
     const noteInput = el('input', { type: 'text', placeholder: '備註（例如案名、買了什麼）', 'aria-label': '備註' });
@@ -2632,13 +2645,14 @@ const App = (() => {
     const startEdit = (id) => { editingFloatingId = id; renderFloating(); $('#floating-view')?.scrollIntoView({ block: 'start' }); };
     const cancelEdit = () => { editingFloatingId = null; renderFloating(); };
     const add = () => {
-      const yuan = Number(amountInput.value);
+      const chosen = chosenEvents();
+      const yuan = chosen.length > 1 ? 0 : Number(amountInput.value);
       // 0.001 passes "> 0" but rounds to 0 cents; an unbound entry never reaches balances or reconcile
-      if (!Number.isFinite(yuan) || Money.toCents(yuan) <= 0) { status.textContent = '請輸入大於 0 的金額。'; return; }
+      if (chosen.length <= 1 && (!Number.isFinite(yuan) || Money.toCents(yuan) <= 0)) { status.textContent = '請輸入大於 0 的金額。'; return; }
       if (!Validation.isValidDate(dateInput.value)) { status.textContent = '請選擇日期。'; return; }
       if (!accSel.value) { status.textContent = '請先在個人設定新增帳戶，浮動收支要綁定帳戶才算得進餘額與核對。'; return; }
       const type = typeSel.value;
-      const linked = linkableFlowEvents(type).find(ev => ev.id === flowSel.value);
+      const linked = chosen[0];
       const finish = () => {
         editingFloatingId = null;
         // 浮動帳目也改變帳戶餘額，快照推算的轉帳要跟著重算（與帳本表單、刪除同一做法）
@@ -2649,14 +2663,18 @@ const App = (() => {
       if (linked) {
         // 與帳本表單的「對應固定項目」同一做法：取代同 id 的預測帳目，不另加浮動帳目（否則固定支出與浮動各算一次）；
         // 編輯中的舊浮動帳目一併換掉，同一筆錢不會記兩次
-        ledger.entries = ledger.entries.filter(e => e.id !== linked.id && e.id !== editing?.id);
-        ledger.entries.push({
-          id: linked.id, recurringFlowId: linked.flowId, date: dateInput.value, type,
-          category: type === 'income' ? null : '固定支出', account: accSel.value, currency: 'TWD', rateToTWD: 1,
-          amountCents: Money.toCents(type === 'expense' ? -yuan : yuan),
-          incomeSource: null, essential: type === 'expense' ? linked.item.essential !== false : null, reimbursable: type === 'expense' ? false : null,
-          status: 'realized', note: noteInput.value.trim()
-        });
+        const solo = chosen.length === 1;
+        ledger.entries = ledger.entries.filter(e => !chosen.some(ev => ev.id === e.id) && e.id !== editing?.id);
+        for (const ev of chosen) {
+          const cents = solo ? Money.toCents(yuan) : ev.cents;
+          ledger.entries.push({
+            id: ev.id, recurringFlowId: ev.flowId, date: solo ? dateInput.value : ev.date, type,
+            category: type === 'income' ? null : '固定支出', account: solo ? accSel.value : (ev.accountId || accSel.value), currency: 'TWD', rateToTWD: 1,
+            amountCents: type === 'expense' ? -cents : cents,
+            incomeSource: null, essential: type === 'expense' ? ev.item.essential !== false : null, reimbursable: type === 'expense' ? false : null,
+            status: 'realized', note: noteInput.value.trim()
+          });
+        }
         finish();
         return;
       }
