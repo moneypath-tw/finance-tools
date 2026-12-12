@@ -2790,3 +2790,29 @@ test('堡壘檢查：cashRunway 見底月、survival 月數、stressTest 失業�
   // 提撥月額每月都要付
   assert.equal(Planning.stressTest({ baseCents: 100000, provisionMonthlyCents: 10000, incomeCents: 150000, startCents: 600000, cases: [6] })[0].depletedAt, 6);
 });
+
+test('負債與收入結構：debtLoad 負債比、信用債務倍數；incomeMix 最大來源與浮動占比', () => {
+  const { Planning } = api;
+  const flows = [
+    { type: 'expense', active: true, monthlyCents: 800000, source: 'scenario:mortgage' },
+    { type: 'expense', active: true, monthlyCents: 200000, debt: true },
+    { type: 'expense', active: true, monthlyCents: 500000 },
+    { type: 'expense', active: false, monthlyCents: 900000, debt: true }
+  ];
+  const d = Planning.debtLoad({ flows, incomeCents: 5000000, creditDebtCents: 10000000, extraPaymentsCents: [500000] });
+  assert.equal(d.paymentCents, 1000000);
+  assert.equal(d.dti, 0.2);
+  assert.equal(d.creditMultiple, 2);
+  assert.equal(d.overLimit, false);
+  assert.equal(JSON.stringify(d.stressed), JSON.stringify([{ extraCents: 500000, dti: 0.3 }]));
+  const zero = Planning.debtLoad({ flows, incomeCents: 0 });
+  assert.equal(zero.dti, null);
+  assert.equal(zero.creditMultiple, null);
+  const m = Planning.incomeMix({ fixedIncomes: [{ label: '薪資', monthlyCents: 3000000 }, { label: '兼職', monthlyCents: 1000000 }], floating12Cents: 12000000 });
+  assert.equal(m.topLabel, '薪資');
+  assert.equal(Math.round(m.topShare * 100), 60);
+  assert.equal(Math.round(m.floatingShare * 100), 20);
+  const none = Planning.incomeMix({ fixedIncomes: [], floating12Cents: 0 });
+  assert.equal(none.topShare, null);
+  assert.equal(none.floatingShare, null);
+});

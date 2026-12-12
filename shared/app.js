@@ -198,6 +198,8 @@ const App = (() => {
     if (type !== 'fire') return scenario;
     scenario.startAge = syncCurrentAgeFromBirthYear();
     // 手動模式：緊急預備金回到「目前月支出 × 月數」，其他目標用自填金額（舊存檔沒有時沿用買房＋留學欄位）
+    // 月數預設跟著首頁「緊急預備金目標月數」（followHome）；使用者手動改過就不再跟
+    if (scenario.followHome !== false && Number.isFinite(config.quickPlan?.emergencyTargetMonths)) scenario.emergencyFundMonths = config.quickPlan.emergencyTargetMonths;
     if (scenario.linkLedger === false) { delete scenario.emergencyFundCents; return scenario; }
     const plan = monthlyPlan();
     const src = fireLinkSources(plan);
@@ -642,8 +644,16 @@ const App = (() => {
     // 堡壘檢查：收入歸零可撐幾個月＋聯合壓力（失業＋醫療衝擊）；現金池＝緊急＋緩衝＋目標＋可自由動用，與 moneyMap 同一份
     const survival = Planning.survival({ moneyMapTotals: moneyMap.totals, baseMonthlyCents: plan.expenses.emergencyBaseCents });
     const stress = Planning.stressTest({ baseCents: plan.expenses.emergencyBaseCents, provisionMonthlyCents: provision.ready ? provision.monthlyCents : 0, incomeCents: plannedIncome, startCents: survival.allCents, medicalShockCents: provision.ready ? provision.targetCents : 0 });
+    // 債務負擔（還款占收入比、信用債務倍數）與收入集中度：固定收入各來源＋近 12 個月沒綁固定項目的浮動收入
+    const debt = Planning.debtLoad({ flows: recurring.items.map(f => ({ ...f, monthlyCents: f.grossCents })), incomeCents: plannedIncome, creditDebtCents: moneyMap.totals.debtCents });
+    const since12 = Money.ymd(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()));
+    const floating12Cents = ledger.entries.reduce((s, e) => {
+      if (e.type !== 'income' || e.recurringFlowId || e.status === 'projected' || !e.date || e.date < since12) return s;
+      return s + Math.max(0, Money.entryTWDCents(e) || 0);
+    }, 0);
+    const mix = Planning.incomeMix({ fixedIncomes: recurring.items.filter(f => f.type === 'income' && f.active !== false).map(f => ({ label: f.name || f.kind, monthlyCents: Math.max(0, f.netCents || 0) })), floating12Cents });
     return {
-      ...assessed, moneyMap, survival, stress, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
+      ...assessed, moneyMap, survival, stress, debt, mix, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
       // allocation＝補過閒錢的本期分配（狀態、轉帳、每日生活費用）；baseAllocation＝只看收入的每月結構（首頁結論、收入夠不夠用）
       emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, baseAllocation, plan, facts, fixedRequestedCents, fixedFreedCents,
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
@@ -951,6 +961,12 @@ const App = (() => {
       ]),
       el('p', { class: 'hint', text: '壓力測試：12 個月逐月推算。' }),
       el('ul', { class: 'stack-list money-list' }, stressRows),
+      el('ul', { class: 'stack-list money-list fortress-debt' }, [
+        el('li', {}, [el('span', { text: '債務還款占收入' }), el('span', { class: 'stack-amt mono', text: health.debt.dti === null ? '—' : `${(health.debt.dti * 100).toFixed(1)}%（每月 ${Money.formatTWD(health.debt.paymentCents)}）` })]),
+        health.debt.creditMultiple ? el('li', {}, [el('span', { text: '信用債務是月收入的' }), el('span', { class: 'stack-amt mono', text: `${health.debt.creditMultiple.toFixed(1)} 倍` })]) : null,
+        health.mix.topShare === null ? null : el('li', {}, [el('span', { text: '收入最大來源' }), el('span', { class: 'stack-amt mono', text: `${health.mix.topLabel} ${(health.mix.topShare * 100).toFixed(0)}%` })]),
+        health.mix.floatingShare === null ? null : el('li', {}, [el('span', { text: '浮動收入占比' }), el('span', { class: 'stack-amt mono', text: `${(health.mix.floatingShare * 100).toFixed(0)}%` })])
+      ]),
       el('p', { class: 'hint', text: p.ready ? `不規則支出提撥每月 ${Money.formatTWD(p.monthlyCents)}，目標存量 ${Money.formatTWD(p.targetCents)}。` : '不規則支出記錄滿 3 個月後，才會算提撥與醫療衝擊。' })
     ]);
   };
@@ -2230,6 +2246,7 @@ const App = (() => {
           accountSelect(flow, isSaving ? '儲蓄帳戶' : '扣款帳戶')
         ]),
         isSaving ? el('p', { class: flow.repairNote ? 'linked-note neg' : 'linked-note', text: flow.repairNote || '固定儲蓄會建立帳戶間轉帳，不列入收入或支出。' }) : el('label', {}, [el('input', { type: 'checkbox', checked: flow.essential !== false ? 'checked' : undefined, onchange: (ev) => { flow.essential = ev.target.checked; saveFlow(); } }), document.createTextNode(' 必要固定支出')]),
+        isSaving || flow.type !== 'expense' ? null : el('label', {}, [el('input', { type: 'checkbox', 'data-flow-debt': '1', checked: flow.debt === true ? 'checked' : undefined, onchange: (ev) => { flow.debt = ev.target.checked; saveFlow(); } }), document.createTextNode(' 債務還款（算進負債比）')]),
         el('button', { class: 'btn small danger', text: flow.systemManaged ? `由${flow.systemManaged === 'mortgage' ? '房貸' : '學貸'}設定管理` : '刪除固定項目', disabled: flow.systemManaged ? 'disabled' : undefined, onclick: () => { config.recurringCashFlows = config.recurringCashFlows.filter(f => f.id !== flow.id); IO.markDirty(); renderPersonalSettings(); } })
       ]);
     });
@@ -3153,7 +3170,7 @@ const App = (() => {
         linkedMoney('目前已存總額', 'totalSavedCents', src.saved, '流動性帳戶餘額加總'),
         linkedMoney('其他目標總額', 'otherGoalsCents', linked, '首頁勾選的其他成本目標'),
         linked ? shown('緊急預備金', Money.formatTWD(scenario.emergencyFundCents || 0), '首頁緊急預備金目標（不扣補助）')
-          : numField('緊急預備金（目前月支出 × 月數）', scenario.emergencyFundMonths, (v) => { scenario.emergencyFundMonths = Math.max(0, Math.min(120, v)); IO.markDirty(); renderEstimator(); }),
+          : numField('緊急預備金（目前月支出 × 月數）', scenario.emergencyFundMonths, (v) => { scenario.emergencyFundMonths = Math.max(0, Math.min(120, v)); scenario.followHome = false; IO.markDirty(); renderEstimator(); }),
         numField('假設薪資年成長率（小數）', scenario.assumedSalaryGrowthRate, (v) => { scenario.assumedSalaryGrowthRate = v; IO.markDirty(); renderEstimator(); }),
         ...(scenario.assumedSalaryGrowthRate > Money.SALARY_GROWTH_WARN_RATE ? [el('p', { class: 'notice warn', text: `年成長 ${(scenario.assumedSalaryGrowthRate * 100).toFixed(0)}% 遠高於長期 2～4%，月薪目標會失真。想填 0.03？` })] : []),
         numField('退休前名目年報酬率（小數）', scenario.preRetirementAnnualReturnRate || 0, (v) => { scenario.preRetirementAnnualReturnRate = v; IO.markDirty(); renderEstimator(); }),
