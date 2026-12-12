@@ -2323,6 +2323,10 @@ test('crossChecks：同一件事的兩種算法相等才算對得上，漂移會
   // 存款分佈少算一塊
   const lost = run({ ...health, moneyMap: { rows, totals: { ...health.moneyMap.totals, freeCents: 0 } } });
   assert.equal(lost.filter(c => !c.ok).map(c => c.id).join(), 'money-map-sum');
+  // 月度餘裕與實際可存同一基準：有實收時用實收收入與生活費，不用計畫值
+  const real = { ...health, savingsBasis: { incomeCents: 800000, livingCents: 250000 }, monthlyFlexCents: 800000 - 300000 - 250000 - 300000 };
+  assert.equal(run(real).filter(c => !c.ok).length, 0);
+  assert.equal(run({ ...real, monthlyFlexCents: 100000 }).filter(c => !c.ok).map(c => c.id).join(), 'flex');
   // 各期殘差與公式不符
   assert.equal(run(health, [{ total: { ...period.total, livingCents: 99 } }]).filter(c => !c.ok).map(c => c.id).join(), 'period-0');
 });
@@ -2855,8 +2859,14 @@ test('allocateMonthly: when income runs short, goals are funded before the buffe
 test('savingsBasis: conservative median of recent cycles, planned values when history is short', () => {
   const { Planning } = api;
   const rep = (i, e) => ({ incomeCents: i, expenseCents: e, savedCents: i - e });
-  const short = Planning.savingsBasis({ reports: [rep(100, 50)], fixedCents: 20, plannedIncomeCents: 90, plannedLivingCents: 30 });
-  assert.equal(short.ready, false); assert.equal(short.incomeCents, 90); assert.equal(short.livingCents, 30);
+  const none = Planning.savingsBasis({ reports: [], fixedCents: 20, plannedIncomeCents: 90, plannedLivingCents: 30 });
+  assert.equal(none.ready, false); assert.equal(none.incomeCents, 90); assert.equal(none.livingCents, 30);
+  const one = Planning.savingsBasis({ reports: [rep(100, 50)], fixedCents: 20, plannedIncomeCents: 90, plannedLivingCents: 30 });
+  assert.equal(one.ready, true); assert.equal(one.incomeCents, 100); assert.equal(one.livingCents, 30);
+  const noSpend = Planning.savingsBasis({ reports: [rep(100, 0)], fixedCents: 20, plannedIncomeCents: 90, plannedLivingCents: 30 });
+  assert.equal(noSpend.ready, false); assert.equal(noSpend.incomeReal, true); assert.equal(noSpend.incomeCents, 100); assert.equal(noSpend.livingCents, 30);
+  const noIncome = Planning.savingsBasis({ reports: [rep(0, 50)], fixedCents: 20, plannedIncomeCents: 90, plannedLivingCents: 30 });
+  assert.equal(noIncome.incomeReal, false); assert.equal(noIncome.incomeCents, 90); assert.equal(noIncome.livingCents, 30);
   const b = Planning.savingsBasis({ reports: [rep(100, 60), rep(100, 70), rep(400, 200)], fixedCents: 20, plannedIncomeCents: 999, plannedLivingCents: 999 });
   assert.equal(b.ready, true); assert.equal(b.incomeCents, 100); assert.equal(b.livingCents, 50);
   assert.equal(Planning.savingsBasis({ reports: [rep(100, 5), rep(100, 5)], fixedCents: 20, plannedIncomeCents: 1, plannedLivingCents: 1 }).livingCents, 0);

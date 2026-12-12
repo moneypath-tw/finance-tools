@@ -828,7 +828,8 @@ const Planning = (() => {
     const mapParts = t.fixedCents + t.livingCents + t.emergencyCents + t.goalCents + (t.bufferCents || 0) + t.freeCents + t.lockedCents - t.debtCents;
     add('money-map-sum', '存款分佈合計＝帳戶餘額', mapParts, sumOf(rows, r => r.nature === 'credit' ? -r.balanceCents : Math.max(0, r.balanceCents)));
     // 4. 月度餘裕：收入－固定－生活費預算－建議儲蓄
-    add('flex', '月度餘裕＝收入扣各項', health.monthlyFlexCents, health.incomeCents - health.fixedExpenseCents - health.expenses.livingCents - health.recommendedSavingCents);
+    const basis = health.savingsBasis || { incomeCents: health.incomeCents, livingCents: health.expenses.livingCents };
+    add('flex', '月度餘裕＝收入扣各項', health.monthlyFlexCents, basis.incomeCents - health.fixedExpenseCents - basis.livingCents - health.recommendedSavingCents);
     // 5. 各期：生活費殘差＝流出－固定支出－浮動流出＋浮動流入（只有一條公式，見 Snapshots）
     periods.forEach((p, i) => add(`period-${i}`, '各期生活費殘差', p.total.livingCents, p.total.outflowCents - p.total.fixedOutCents - (p.total.floatingOutCents || 0) + (p.total.floatingInCents || 0)));
     return out;
@@ -876,13 +877,18 @@ const Planning = (() => {
   //   不夠兩期完整週期時用計畫值。固定支出不低於計畫值；生活費＝歷史總支出扣固定支出（不為負）。
   //   reports＝cycleReports 輸出（新的在前）。
   const savingsBasis = ({ reports, cycles = PLANNING_RULES.basisCycles, fixedCents, plannedIncomeCents, plannedLivingCents }) => {
+    // 真實數字優先：有 1 個完整發薪週期的實收就用實收；收入或支出為 0 代表沒記，該項才退回計畫值
     const used = (reports || []).slice(0, cycles);
     const fixed = Math.max(0, fixedCents || 0);
-    if (used.length < PLANNING_RULES.rollingMinCycles) return { ready: false, cycles: used.length, incomeCents: Math.max(0, plannedIncomeCents || 0), livingCents: Math.max(0, plannedLivingCents || 0) };
-    const incomes = used.map(r => r.incomeCents);
-    const incomeCents = Math.max(0, Math.min(Math.round(incomes.reduce((a, b) => a + b, 0) / incomes.length), Math.round(median(incomes))));
-    const spend = Math.max(fixed, Math.round(median(used.map(r => r.expenseCents))));
-    return { ready: true, cycles: used.length, incomeCents, livingCents: spend - fixed };
+    const incomes = used.map(r => r.incomeCents).filter(c => c > 0);
+    const spends = used.map(r => r.expenseCents).filter(c => c > 0);
+    const incomeReal = incomes.length >= PLANNING_RULES.basisMinCycles;
+    const livingReal = spends.length >= PLANNING_RULES.basisMinCycles;
+    const incomeCents = incomeReal
+      ? Math.min(Math.round(incomes.reduce((a, b) => a + b, 0) / incomes.length), Math.round(median(incomes)))
+      : Math.max(0, plannedIncomeCents || 0);
+    const livingCents = livingReal ? Math.max(fixed, Math.round(median(spends))) - fixed : Math.max(0, plannedLivingCents || 0);
+    return { ready: incomeReal && livingReal, incomeReal, livingReal, cycles: Math.min(incomes.length, spends.length), incomeCycles: incomes.length, incomeCents, livingCents };
   };
   // 想存的 vs 存得到的：存得到＝收入－固定支出－生活費（不為負）；實際可存率＝存得到的÷收入；缺口＝想存的－存得到的（不為負）
   const realisticSaving = ({ wantedCents, incomeCents, fixedCents, livingCents }) => {
