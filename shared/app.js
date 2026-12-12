@@ -629,7 +629,8 @@ const App = (() => {
     const savingCents = Math.max(fixedSavingOtherCents, bufferBasis === 'provision' ? provision.monthlyCents + bufferTopUpCents : bufferBasis === 'rate' ? rateRemainderCents : 0, 0);
     const recommendedSavingCents = emergencyMonthlyCents + goalMonthlyCents + savingCents;
     // 儲蓄率改由結果推導（只供顯示與對照）；舊算法維持原值
-    const rateDerived = !legacyMode && rateIncome > 0 ? recommendedSavingCents / rateIncome : rateUsed;
+    // 想存的金額可能超過收入（緊急預備金＋目標＋緩衝），比率只算收入存得到的部分，不超過 100%
+    const rateDerived = !legacyMode && rateIncome > 0 ? Planning.savingsRateOf(recommendedSavingCents, rateIncome) : rateUsed;
     const baseAllocation = Planning.allocateMonthly({
       incomeCents: plannedIncome, livingCents: expenses.livingCents, fixedExpenseCents: fixedRequestedCents,
       emergencyMonthlyCents, savingCents: savingCents + fixedFreedCents, livingAccountId: config.dashboard.livingAccountId, fixedExpenseAccountId: config.dashboard.fixedExpenseAccountId,

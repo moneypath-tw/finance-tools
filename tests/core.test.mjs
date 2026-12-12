@@ -2828,3 +2828,18 @@ test('超額與補回工時：surplusOf 只在每個用途都滿額時回未分�
   assert.equal(Planning.makeupHours({ gapCents: 0, hourlyNetCents: 30000 }), 0);
   assert.equal(Planning.makeupHours({ gapCents: 100000, hourlyNetCents: 0 }), null);
 });
+
+test('assessMonthlySavings: planned savings rate never exceeds 100% when wanted saving is above income', () => {
+  const { Planning } = api;
+  const r = Planning.assessMonthlySavings({ incomeCents: 3000000, fixedExpenseCents: 1000000, fixedSavingCents: 0, actualIncomeCents: 3000000, actualExpenseCents: 2000000, daysInMonth: 30, recommendedSavingCents: 5000000 });
+  assert.equal(r.plannedSavingsRate, 1);
+  assert.equal(r.recommendedSavingCents, 5000000);
+});
+
+test('savingsRateOf: never above 100%, never below 0, null without income', () => {
+  const { Planning } = api;
+  assert.equal(Planning.savingsRateOf(5000000, 3000000), 1);
+  assert.equal(Planning.savingsRateOf(600000, 3000000), 0.2);
+  assert.equal(Planning.savingsRateOf(-100, 3000000), 0);
+  assert.equal(Planning.savingsRateOf(100, 0), null);
+});
