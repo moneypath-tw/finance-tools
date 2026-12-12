@@ -216,6 +216,7 @@ try {
   const fort2 = await evaluate(readFortress);
   check('runway line and stress rows are identical after reload', fort2.line === fort1.line && JSON.stringify(fort2.rows) === JSON.stringify(fort1.rows), JSON.stringify(fort2));
   check('legacy save shows the debt-ratio and income-concentration rows', fort1.rows.some(r => r.startsWith('債務還款占收入')) && fort1.rows.some(r => r.startsWith('收入最大來源') && /\d+%$/.test(r)), JSON.stringify(fort1.rows));
+  check('surplus row and make-up hours only appear in a consistent form', fort1.rows.some(r => r.startsWith('超額（可出手）') && /[\d,]+元/.test(r)) && fort1.rows.every(r => !r.includes('小時工時補回') || r.includes('見底')), JSON.stringify(fort1.rows));
   // rent paid every 6 months: lump sum on the contract date, monthly average shown in the one-line summary
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');

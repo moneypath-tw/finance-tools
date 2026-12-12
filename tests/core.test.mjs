@@ -2816,3 +2816,15 @@ test('負債與收入結構：debtLoad 負債比、信用債務倍數；incomeMi
   assert.equal(none.topShare, null);
   assert.equal(none.floatingShare, null);
 });
+
+test('超額與補回工時：surplusOf 只在每個用途都滿額時回未分配；makeupHours 缺口÷時薪進位', () => {
+  const { Planning } = api;
+  const full = { rows: [{ shortfallCents: 0 }, { shortfallCents: 0 }], unallocatedCents: 500000 };
+  const short = { rows: [{ shortfallCents: 0 }, { shortfallCents: 100 }], unallocatedCents: 500000 };
+  assert.equal(Planning.surplusOf(full), 500000);
+  assert.equal(Planning.surplusOf(short), 0);
+  assert.equal(Planning.surplusOf({ rows: [], unallocatedCents: -5 }), 0);
+  assert.equal(Planning.makeupHours({ gapCents: 100000, hourlyNetCents: 30000 }), 3.4);
+  assert.equal(Planning.makeupHours({ gapCents: 0, hourlyNetCents: 30000 }), 0);
+  assert.equal(Planning.makeupHours({ gapCents: 100000, hourlyNetCents: 0 }), null);
+});
