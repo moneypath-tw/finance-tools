@@ -195,6 +195,9 @@ try {
   await go(`${base}/index.html`);
   const shownAfterReload = await evaluate(`[...document.querySelectorAll('#personal-settings .income-formula')].map(p => p.textContent)`);
   check('income formulas survive reload', shownAfterReload.length === 3 && shownAfterReload[1].includes('15,680') && shownAfterReload[2].includes('12,000'), shownAfterReload.join(' | '));
+  // 堡壘規劃新欄位：舊存檔載入、編輯、儲存、重載後仍在，且舊固定收入金額不被動到
+  const fortress = await evaluate(`(() => { const c = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config; return { mode: c.savingMode, notice: c.savingModeNoticePending, stress: c.stressCases, debtOnIncome: c.recurringCashFlows.some(f => f.type === 'income' && 'debt' in f) }; })()`);
+  check('legacy save gets new fortress defaults and keeps them after edit + reload', fortress.mode === 'derived' && fortress.notice === true && JSON.stringify(fortress.stress) === '{}' && !fortress.debtOnIncome, JSON.stringify(fortress));
   // rent paid every 6 months: lump sum on the contract date, monthly average shown in the one-line summary
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');

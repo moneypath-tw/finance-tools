@@ -838,6 +838,40 @@ test('舊存檔以帳戶名稱記帳：正規化後補成帳戶並換成 ID，�
   assert.equal(JSON.stringify(ws), snapshot);
 });
 
+test('舊存檔補堡壘規劃新欄位：只補預設、數字不變、再跑一次不再改', () => {
+  const V = api.Validation;
+  const ws = legacyWorkspace();
+  ws.config.recurringCashFlows = [
+    { id: 'loan', type: 'expense', source: 'scenario:student_loan', amountCents: 500000, active: true },
+    { id: 'rent', type: 'expense', amountCents: 1000000, active: true },
+    { id: 'pay', type: 'income', amountCents: 5000000, active: true, payBasis: 'monthly', monthlyWorkHours: 160 }
+  ];
+  ws.ledger.entries.push({ id: 'f2', date: '2026-11-05', type: 'expense', floating: true, nature: '醫療', category: null, account: 'cash', amountCents: -80000 });
+  V.normalizeWorkspace(ws, api.DEFAULT_CONFIG);
+  const byId = Object.fromEntries(ws.config.recurringCashFlows.map(f => [f.id, f]));
+  assert.deepEqual([byId.loan.debt, byId.rent.debt, 'debt' in byId.pay], [true, false, false]);
+  assert.equal(ws.ledger.entries.find(e => e.id === 'f2').oneOff, false);
+  assert.equal('oneOff' in ws.ledger.entries.find(e => e.id === 'f1'), false, '浮動收入不需要一次性旗標');
+  assert.deepEqual([ws.config.savingMode, ws.config.savingModeNoticePending, plain(ws.config.stressCases)], ['derived', true, {}]);
+  // 空工作區：不顯示差異提示（沒有舊算法的數字可比）
+  const blank = { config: structuredClone(api.DEFAULT_CONFIG), ledger: { schemaVersion: 2, entries: [] } };
+  blank.config.recurringCashFlows = [];
+  V.normalizeWorkspace(blank, api.DEFAULT_CONFIG);
+  assert.equal(blank.config.savingMode, 'derived');
+  assert.equal(blank.config.savingModeNoticePending, undefined);
+  // 使用者已選舊算法：不被改回
+  const kept = legacyWorkspace(); kept.config.savingMode = 'legacy';
+  V.normalizeWorkspace(kept, api.DEFAULT_CONFIG);
+  assert.equal(kept.config.savingMode, 'legacy');
+  assert.equal(kept.config.savingModeNoticePending, undefined);
+  // FIRE：月數等於預設的跟隨首頁，改過的維持獨立
+  const fire = (m) => V.normalizeScenario({ scenarioId: 'f', calcType: 'fire', emergencyFundMonths: m }).followHome;
+  assert.deepEqual([fire(api.PLANNING_RULES.emergencyMonths.default), fire(9)], [true, false]);
+  const snapshot = JSON.stringify(ws);
+  assert.equal(V.normalizeWorkspace(ws, api.DEFAULT_CONFIG), 0);
+  assert.equal(JSON.stringify(ws), snapshot);
+});
+
 test('最早的存檔只有帳戶名稱陣列：全部轉成帳戶，現金為現金性質', () => {
   const V = api.Validation;
   const config = { accounts: ['現金', '郵局'] };
