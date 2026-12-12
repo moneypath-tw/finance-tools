@@ -478,11 +478,12 @@ const Planning = (() => {
     const emergencyRow = rows[rows.length - 1];
     if (emergencyExtraAccountId && emergencyMainRoomCents !== null) Object.assign(emergencyRow, { extraAccountId: emergencyExtraAccountId, mainRoomCents: Math.max(0, Math.round(emergencyMainRoomCents)) });
     splitEmergency(emergencyRow);
-    if (savingCents > 0) assign('saving', purposeLabel('saving'), savingCents, savingsAccountId, true);
     [...goals].sort((a, b) => (a.months || Infinity) - (b.months || Infinity)).forEach(g => {
       const requested = g.monthlyRequiredCents ?? Math.ceil(Math.max(0, g.gapCents || 0) / Math.max(1, g.months || 1));
       assign(g.key, g.label, requested, g.accountId, false, g);
     });
+    // 緩衝預備金排在目標之後：收入不夠時先顧緊急預備金與有期限的目標（2026-12-13）
+    if (savingCents > 0) assign('saving', purposeLabel('saving'), savingCents, savingsAccountId, true);
     return { incomeCents: Math.round(incomeCents || 0), rows, unallocatedCents: remaining, totalAllocatedCents: rows.reduce((s, r) => s + r.allocatedCents, 0) };
   };
   // 用現有閒錢補到理想（2026-12-11）：收入分不到的用途（shortfallCents），帳戶裡已有可自由動用的錢就依分配順序補上，
@@ -871,6 +872,41 @@ const Planning = (() => {
   // spendableCents（可選）＝分配表的生活費＋未分配的錢；有給時每日生活費用它，跟分配表與生活費狀態同一個數字
   // 儲蓄率＝想存的÷收入；想存的（緊急預備金＋目標＋緩衝）可能超過收入，但收入最多只存得到 100%，所以上限 1。無收入回 null
   const savingsRateOf = (savingCents, incomeCents) => (incomeCents > 0 ? Math.min(1, Math.max(0, savingCents) / incomeCents) : null);
+  // 實際可存（2026-12-13）：想存的先扣掉收入存不到的部分。收入與支出取最近幾期的保守值（收入取平均與中位數較小者、支出取中位數），
+  //   不夠兩期完整週期時用計畫值。固定支出不低於計畫值；生活費＝歷史總支出扣固定支出（不為負）。
+  //   reports＝cycleReports 輸出（新的在前）。
+  const savingsBasis = ({ reports, cycles = PLANNING_RULES.basisCycles, fixedCents, plannedIncomeCents, plannedLivingCents }) => {
+    const used = (reports || []).slice(0, cycles);
+    const fixed = Math.max(0, fixedCents || 0);
+    if (used.length < PLANNING_RULES.rollingMinCycles) return { ready: false, cycles: used.length, incomeCents: Math.max(0, plannedIncomeCents || 0), livingCents: Math.max(0, plannedLivingCents || 0) };
+    const incomes = used.map(r => r.incomeCents);
+    const incomeCents = Math.max(0, Math.min(Math.round(incomes.reduce((a, b) => a + b, 0) / incomes.length), Math.round(median(incomes))));
+    const spend = Math.max(fixed, Math.round(median(used.map(r => r.expenseCents))));
+    return { ready: true, cycles: used.length, incomeCents, livingCents: spend - fixed };
+  };
+  // 想存的 vs 存得到的：存得到＝收入－固定支出－生活費（不為負）；實際可存率＝存得到的÷收入；缺口＝想存的－存得到的（不為負）
+  const realisticSaving = ({ wantedCents, incomeCents, fixedCents, livingCents }) => {
+    const income = Math.max(0, Math.round(incomeCents || 0));
+    const wanted = Math.max(0, Math.round(wantedCents || 0));
+    const fundableCents = Math.max(0, income - Math.max(0, fixedCents || 0) - Math.max(0, livingCents || 0));
+    const fundedCents = Math.min(wanted, fundableCents);
+    return { incomeCents: income, wantedCents: wanted, fundableCents, fundedCents, gapCents: wanted - fundedCents, rate: savingsRateOf(fundedCents, income) };
+  };
+  // 回測：拿「用前幾期預測的可存額」對照該期實際存下的錢。預測＝前 cycles 期的保守收入－中位數支出（至少要 rollingMinCycles 期歷史）；
+  //   達標＝實際存下 ≥ 預測。reports 新的在前，每期只用比它更早的期。
+  const backtestSavings = ({ reports, cycles = PLANNING_RULES.basisCycles }) => {
+    const list = reports || [];
+    let tested = 0, hits = 0, errorCents = 0;
+    for (let i = 0; i < list.length; i++) {
+      const prior = list.slice(i + 1, i + 1 + cycles);
+      if (prior.length < PLANNING_RULES.rollingMinCycles) break;
+      const incomes = prior.map(r => r.incomeCents);
+      const predicted = Math.max(0, Math.min(Math.round(incomes.reduce((a, b) => a + b, 0) / incomes.length), Math.round(median(incomes))) - Math.round(median(prior.map(r => r.expenseCents))));
+      const actual = Math.max(0, list[i].savedCents);
+      tested += 1; if (actual >= predicted) hits += 1; errorCents += actual - predicted;
+    }
+    return { tested, hits, avgErrorCents: tested ? Math.round(errorCents / tested) : null };
+  };
   const assessMonthlySavings = ({ incomeCents, fixedExpenseCents, fixedSavingCents, actualIncomeCents, actualExpenseCents, daysInMonth, recommendedSavingCents: plannedSavingCents, spendableCents, targetRate = PLANNING_RULES.savingsRateTarget }) => {
     const income = Math.max(0, Math.round(incomeCents || 0));
     const fixedExpense = Math.max(0, Math.round(fixedExpenseCents || 0));
@@ -966,5 +1002,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { savingsRateOf, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
