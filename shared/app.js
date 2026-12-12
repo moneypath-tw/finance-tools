@@ -1472,6 +1472,8 @@ const App = (() => {
     // 來源標示：有實收就寫期數，沒有就明說是計畫值
     const basisIncomeText = savingsHealth.savingsBasis.incomeReal ? `最近 ${savingsHealth.savingsBasis.incomeCycles} 期實收` : '計畫值';
     const basisLivingText = savingsHealth.savingsBasis.livingReal ? '最近的實際支出' : '計畫值';
+    const r = savingsHealth.realistic;
+    const b = savingsHealth.savingsBasis;
     const detailExtras = el('div', { class: 'home-extras editor-only' }, [
       em.months === null ? null : el('label', { class: 'home-progress' }, [
         el('span', { text: `緊急預備金 ${em.months.toFixed(1)}／${em.targetMonths} 個月` }),
@@ -1487,15 +1489,23 @@ const App = (() => {
         el('summary', { text: '怎麼算的' }),
         ...noteLines([
           `收入 ${Money.formatTWD(income)} 依序分給下列用途：`,
-          '固定支出、生活費、緊急預備金、儲蓄與目標。',
-          `建議儲蓄 ${Money.formatTWD(savingsHealth.recommendedSavingCents)}。`,
-          `實際可存率 ${(savingsHealth.rateUsed * 100).toFixed(1)}%，是扣完固定支出與生活費後存得到的。`,
-          savingsHealth.realistic.gapCents > 0 ? `想存的比存得到的多 ${Money.formatTWD(savingsHealth.realistic.gapCents)}。` : '想存的金額，收入付得起。',
-          '不夠分時，先顧緊急預備金，再顧目標，最後才是緩衝。',
-          `收入：${basisIncomeText}。`,
-          `生活費：${basisLivingText}。`,
-          '收入取平均與中位數較小者，生活費取中位數。',
-          savingsHealth.backtest.tested > 0 ? `回測：過去 ${savingsHealth.backtest.tested} 期有 ${savingsHealth.backtest.hits} 期存到預測額。` : '回測：歷史不足，無法回測。',
+          '固定支出、生活費、緊急預備金、目標、緩衝。',
+          '不夠分時，後面的先砍，前面的先保住。',
+          ...(savingsHealth.legacyMode ? [`儲蓄率 ${(savingsHealth.rateUsed * 100).toFixed(1)}%（舊算法）。`] : [
+            '實際可存率＝存得到的 ÷ 保守收入。',
+            `① 保守收入 ${Money.formatTWD(r.incomeCents)}（${basisIncomeText}）`,
+            `② 固定支出 ${Money.formatTWD(savingsHealth.fixedExpenseCents)}`,
+            `③ 生活費 ${Money.formatTWD(b.livingCents)}（${b.livingReal ? '歷史中位數' : '計畫值'}）`,
+            `④ 可存上限 ${Money.formatTWD(r.fundableCents)}＝①－②－③，最低 0。`,
+            `⑤ 想存的 ${Money.formatTWD(r.wantedCents)}（緊急預備金＋目標＋緩衝）`,
+            `⑥ 存得到的 ${Money.formatTWD(r.fundedCents)}＝④與⑤取小。`,
+            `⑦ 實際可存率 ${(savingsHealth.rateUsed * 100).toFixed(1)}%＝⑥ ÷ ①。`,
+            r.gapCents > 0 ? `想存的比存得到的多 ${Money.formatTWD(r.gapCents)}。` : '想存的金額，收入付得起。',
+            b.incomeReal ? '保守收入取平均與中位數較小者。' : '還沒有完整一期實收，先用計畫值。',
+            '回測：用較早幾期預測每一期可存額。',
+            '當期實際存下的 ≥ 預測，算存到。',
+            savingsHealth.backtest.tested > 0 ? `結果：過去 ${savingsHealth.backtest.tested} 期有 ${savingsHealth.backtest.hits} 期存到預測額。` : '結果：歷史不足，無法回測。'
+          ]),
           savingsHealth.rolling.ready ? `依最近 ${savingsHealth.rolling.cycles} 期累計實得調整。` : '不足兩期，先用基準。',
           '每天可花＝生活費＋未分配的錢 ÷ 本月天數。'
         ]),
