@@ -215,6 +215,7 @@ try {
   await go(`${base}/index.html`);
   const fort2 = await evaluate(readFortress);
   check('runway line and stress rows are identical after reload', fort2.line === fort1.line && JSON.stringify(fort2.rows) === JSON.stringify(fort1.rows), JSON.stringify(fort2));
+  check('legacy save shows the debt-ratio and income-concentration rows', fort1.rows.some(r => r.startsWith('債務還款占收入')) && fort1.rows.some(r => r.startsWith('收入最大來源') && /\d+%$/.test(r)), JSON.stringify(fort1.rows));
   // rent paid every 6 months: lump sum on the contract date, monthly average shown in the one-line summary
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');
@@ -223,6 +224,17 @@ try {
   flows = await savedFlows();
   const rentSummary = await evaluate(`[...document.querySelectorAll('#personal-settings .flow-card')][3]?.querySelector('summary').textContent || ''`);
   check('semiannual rent: monthly 8,000, next payment 48,000 on the 15th', typedRent && flows[3]?.amountCents === 800000 && flows[3]?.dayOfMonth === 15 && rentSummary.includes('每半年繳') && rentSummary.includes('48,000'), rentSummary);
+  // 手動固定支出可勾「債務還款」：勾選寫進存檔，取消後恢復（首頁負債比讀這個旗標）
+  // 租屋卡沒有這個框；取第一張有框的固定支出卡（卡片順序＝存檔順序）
+  await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent === '＋新增固定支出')?.click(); true`);
+  const debtIdx = await evaluate(`[...document.querySelectorAll('#personal-settings .flow-card')].findIndex(c => c.querySelector('input[data-flow-debt]'))`);
+  const tickDebt = () => evaluate(`(() => { const card = [...document.querySelectorAll('#personal-settings .flow-card')][${debtIdx}]; const box = card?.querySelector('input[data-flow-debt]'); if (!box) return false; box.checked = !box.checked; box.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const ticked = await tickDebt();
+  const debtOn = (await savedFlows())[debtIdx]?.debt;
+  const unticked = await tickDebt();
+  const debtOff = (await savedFlows())[debtIdx]?.debt;
+  await evaluate(`[...document.querySelectorAll('#personal-settings .flow-card')][${debtIdx}]?.querySelector('button.danger')?.click(); true`);
+  check('manual expense flow has a debt checkbox that persists and clears', ticked && unticked && debtOn === true && debtOff === false, JSON.stringify({ ticked, debtOn, debtOff }));
   // rent subsidy: paid into own account monthly, lowers the monthly average, separate income entry in the ledger
   await evaluate(`(() => { [...document.querySelectorAll('#personal-settings details')].forEach(d => d.open = true); const card = [...document.querySelectorAll('#personal-settings .flow-card')][3]; const box = [...card.querySelectorAll('label')].find(l => l.textContent.includes('有領租屋補助')).querySelector('input'); box.click(); return true; })()`);
   const typedSubsidy = await typeIncome(3, '每月補助（元）', '3000');

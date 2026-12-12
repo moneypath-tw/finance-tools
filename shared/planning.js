@@ -309,6 +309,37 @@ const Planning = (() => {
       return { jobLossMonths, survived: run.depletedAt === null, depletedAt: run.depletedAt, minCents: run.minCents, gapCents: Math.max(0, -run.minCents) };
     });
   };
+  // 償債負擔：償債月付＝使用中支出流水裡 source 以 scenario: 開頭（學貸／房貸情境產生）或 debt===true（手動勾選）者的月額合計
+  //   DTI＝償債月付／月收入；信用卡等無擔保餘額倍數＝餘額／月收入（對照 limitMultiple）；extraPaymentsCents＝升息等情境多出的月付，各算一個壓力 DTI
+  //   月收入 ≤ 0 時比值為 null（不除以零、不假裝安全）
+  const debtLoad = ({ flows, incomeCents, creditDebtCents = 0, extraPaymentsCents = [], limitMultiple }) => {
+    const paymentCents = (flows || []).filter(f => f.type === 'expense' && f.active !== false && (f.debt === true || (typeof f.source === 'string' && f.source.startsWith('scenario:'))))
+      .reduce((s, f) => s + Math.max(0, f.monthlyCents || 0), 0);
+    const ratio = (cents) => (incomeCents > 0 ? cents / incomeCents : null);
+    const creditMultiple = ratio(Math.max(0, creditDebtCents));
+    return {
+      paymentCents, dti: ratio(paymentCents), creditMultiple,
+      overLimit: creditMultiple !== null && limitMultiple > 0 && creditMultiple > limitMultiple,
+      stressed: extraPaymentsCents.map(extra => ({ extraCents: extra, dti: ratio(paymentCents + extra) }))
+    };
+  };
+  // 收入結構：fixedIncomes＝[{ label, monthlyCents }] 固定收入各來源月額；floating12Cents＝近 12 個月沒有對應固定流水的收入合計
+  //   最大單一占比＝各固定來源與「浮動收入」整體（月均 floating12/12）當作各一項，取最大者占全部月收入的比例
+  //   浮動占比＝floating12 ／（floating12＋固定月額×12）；沒有任何收入時兩者為 null
+  const incomeMix = ({ fixedIncomes, floating12Cents = 0 }) => {
+    const parts = (fixedIncomes || []).map(f => ({ label: f.label, monthlyCents: Math.max(0, f.monthlyCents || 0) }));
+    const floatingMonthly = Math.max(0, floating12Cents) / 12;
+    if (floatingMonthly > 0) parts.push({ label: '浮動收入', monthlyCents: floatingMonthly });
+    const total = parts.reduce((s, p) => s + p.monthlyCents, 0);
+    const fixedYear = parts.filter(p => p.label !== '浮動收入').reduce((s, p) => s + p.monthlyCents, 0) * 12;
+    const top = parts.reduce((best, p) => (!best || p.monthlyCents > best.monthlyCents ? p : best), null);
+    return {
+      totalMonthlyCents: Math.round(total),
+      topLabel: total > 0 ? top.label : null,
+      topShare: total > 0 ? top.monthlyCents / total : null,
+      floatingShare: total > 0 ? Math.max(0, floating12Cents) / (Math.max(0, floating12Cents) + fixedYear) : null
+    };
+  };
   // 要多少工時或時薪才賺得到 needNetCents：只調整一份收入（flow），其他收入照舊（otherNetCents）
   //   淨額換算稅前用這份收入目前的淨額／稅前比例（勞健保大致隨薪資比例）；時薪與工時都無條件進位
   //   flow：{ netCents, grossCents, hourlyRateCents, monthlyWorkHours }；maxMonthlyHours＝使用者設定的工時上限
@@ -926,5 +957,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
