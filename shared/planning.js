@@ -276,6 +276,39 @@ const Planning = (() => {
     // 新算法：下限已含緩衝月額，收入付得起支出＋下限即可；舊算法保留 20% 無來源基準
     return { minimumCents: spend, recommendedCents: legacy ? Math.max(spend + floor, Math.ceil(spend / (1 - PLANNING_RULES.savingsRateTarget))) : spend + floor };
   };
+  // 逐月現金模擬（唯一模擬器）：b_t＝b_{t−1}＋in_t−out_t；depletedAt＝第一個 b_t<0 的月（1 起算），沒見底為 null
+  const cashRunway = ({ startCents, months }) => {
+    let b = Math.round(startCents || 0);
+    const balances = []; let depletedAt = null; let minCents = b;
+    (months || []).forEach((m, i) => {
+      b += Math.round(m.inCents || 0) - Math.round(m.outCents || 0);
+      balances.push(b);
+      if (b < minCents) minCents = b;
+      if (b < 0 && depletedAt === null) depletedAt = i + 1;
+    });
+    return { balances, depletedAt, minCents };
+  };
+  // 收入歸零可撐幾個月：X 只用緊急＋緩衝預備金，Y 加上目標與可自由動用（投資等 locked 不算）；基數與緊急預備金同一個
+  const survival = ({ moneyMapTotals, baseMonthlyCents }) => {
+    const t = moneyMapTotals || {};
+    const base = Math.max(0, Math.round(baseMonthlyCents || 0));
+    const reserveCents = (t.emergencyCents || 0) + (t.bufferCents || 0);
+    const allCents = reserveCents + (t.goalCents || 0) + (t.freeCents || 0);
+    return { baseMonthlyCents: base, reserveCents, allCents, reserveMonths: base > 0 ? reserveCents / base : null, allMonths: base > 0 ? allCents / base : null };
+  };
+  // 聯合壓力測試：失業 N 月（之後收入打折）＋第 1 月醫療衝擊，12 個月逐月丟進 cashRunway
+  //   out＝基本月支出＋不規則提撥月額（提撥是平常每月存起來的，壓力下也要付得起）；缺口＝見底後最低餘額的絕對值
+  const stressTest = ({ baseCents, provisionMonthlyCents = 0, incomeCents, startCents, cases, medicalShockCents = 0, horizon = 12 }) => {
+    const { incomeFactorAfter } = PLANNING_RULES.stressCases.jobLoss;
+    return (cases || PLANNING_RULES.stressCases.jobLoss.months).map(jobLossMonths => {
+      const months = Array.from({ length: horizon }, (_, i) => ({
+        inCents: i < jobLossMonths ? 0 : Math.round(incomeCents * (jobLossMonths > 0 ? incomeFactorAfter : 1)),
+        outCents: baseCents + provisionMonthlyCents + (i === 0 ? medicalShockCents : 0)
+      }));
+      const run = cashRunway({ startCents, months });
+      return { jobLossMonths, survived: run.depletedAt === null, depletedAt: run.depletedAt, minCents: run.minCents, gapCents: Math.max(0, -run.minCents) };
+    });
+  };
   // 要多少工時或時薪才賺得到 needNetCents：只調整一份收入（flow），其他收入照舊（otherNetCents）
   //   淨額換算稅前用這份收入目前的淨額／稅前比例（勞健保大致隨薪資比例）；時薪與工時都無條件進位
   //   flow：{ netCents, grossCents, hourlyRateCents, monthlyWorkHours }；maxMonthlyHours＝使用者設定的工時上限
@@ -893,5 +926,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
