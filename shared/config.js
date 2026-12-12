@@ -26,7 +26,9 @@ const PLANNING_RULES = {
       { key: 'stress', label: '壓力', inflationDelta: 0.015, incomeFactor: 0.8, returnRate: 0 }
     ],
     inflationBounds: { min: -0.99, max: 0.20 },
-    loanRateShocks: [0.01, 0.02] // 房貸試算的升息幅度（年利率加幾個百分點）
+    loanRateShocks: [0.01, 0.02], // 房貸試算的升息幅度（年利率加幾個百分點）
+    // 堡壘壓力測試（Planning.stressTest）：失業月數是情境跨度，不是統計值；失業後收入打折（無來源的假設，使用者可在 stressCases 覆寫）
+    jobLoss: { months: [0, 3, 6], incomeFactorAfter: 0.8 }
   },
   maxBackfillMonths: 24 // 固定項目開啟時最多補算幾個過去月份；防存檔標記異常或裝置時間錯誤時一次產生數萬筆帳目
 };

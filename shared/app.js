@@ -639,8 +639,11 @@ const App = (() => {
     // 每日生活費＝分配表給生活費的錢＋分配完沒有用途的錢，跟分配表、生活費狀態是同一個數字
     const spendableCents = (allocation.rows.find(r => r.key === 'living')?.allocatedCents || 0) + allocation.unallocatedCents;
     const assessed = Planning.assessMonthlySavings({ incomeCents: plannedIncome, fixedExpenseCents: fixedExpense, fixedSavingCents: recurring.fixedSavingCents, actualIncomeCents: actualIncome, actualExpenseCents: actualExpense, daysInMonth, recommendedSavingCents, spendableCents, targetRate: rateDerived });
+    // 堡壘檢查：收入歸零可撐幾個月＋聯合壓力（失業＋醫療衝擊）；現金池＝緊急＋緩衝＋目標＋可自由動用，與 moneyMap 同一份
+    const survival = Planning.survival({ moneyMapTotals: moneyMap.totals, baseMonthlyCents: plan.expenses.emergencyBaseCents });
+    const stress = Planning.stressTest({ baseCents: plan.expenses.emergencyBaseCents, provisionMonthlyCents: provision.ready ? provision.monthlyCents : 0, incomeCents: plannedIncome, startCents: survival.allCents, medicalShockCents: provision.ready ? provision.targetCents : 0 });
     return {
-      ...assessed, moneyMap, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
+      ...assessed, moneyMap, survival, stress, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
       // allocation＝補過閒錢的本期分配（狀態、轉帳、每日生活費用）；baseAllocation＝只看收入的每月結構（首頁結論、收入夠不夠用）
       emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, baseAllocation, plan, facts, fixedRequestedCents, fixedFreedCents,
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
@@ -925,6 +928,32 @@ const App = (() => {
   };
   // 收入目標：支應計畫所需的淨收入（Planning.requiredIncome）換算成工時或時薪（workTarget），對照法定基本工資
   // 緩衝月額改由「不規則支出提撥」決定：舊存檔首次載入顯示一次新舊差異，可一鍵切回舊算法（儲蓄率基準）
+  // 堡壘檢查：首頁一行＋可展開的明細；全部讀 health.survival／health.stress（Planning 算好的），這裡不另算
+  const fmtMonths = (m) => `${(Math.floor(m * 10) / 10).toFixed(1)} 個月`;
+  const runwayLine = (health) => {
+    const s = health.survival;
+    if (!s || s.reserveMonths === null || !health.moneyMap.rows.some(r => r.balanceCents)) return null;
+    return el('p', { class: 'home-runway', text: `收入歸零，預備金可撐 ${fmtMonths(s.reserveMonths)}（全部現金 ${fmtMonths(s.allMonths)}）` });
+  };
+  const fortressSection = (health) => {
+    const s = health.survival;
+    if (!s || s.reserveMonths === null || !health.moneyMap.rows.some(r => r.balanceCents)) return null;
+    const stressRows = health.stress.map(r => el('li', {}, [
+      el('span', { text: r.jobLossMonths ? `失業 ${r.jobLossMonths} 個月＋醫療衝擊` : '收入照舊＋醫療衝擊' }),
+      el('span', { class: `stack-amt mono${r.survived ? '' : ' neg'}`, text: r.survived ? `撐得過，最低 ${Money.formatTWD(r.minCents)}` : `第 ${r.depletedAt} 個月見底，缺 ${Money.formatTWD(r.gapCents)}` })
+    ]));
+    const p = health.provision;
+    return el('details', { class: 'compact-settings fortress-check', 'data-collapse-id': 'home-fortress' }, [
+      el('summary', { text: '堡壘檢查' }),
+      el('ul', { class: 'stack-list money-list' }, [
+        el('li', {}, [el('span', { text: '只用預備金可撐' }), el('span', { class: 'stack-amt mono', text: fmtMonths(s.reserveMonths) })]),
+        el('li', {}, [el('span', { text: '用盡全部現金可撐' }), el('span', { class: 'stack-amt mono', text: fmtMonths(s.allMonths) })])
+      ]),
+      el('p', { class: 'hint', text: '壓力測試：12 個月逐月推算。' }),
+      el('ul', { class: 'stack-list money-list' }, stressRows),
+      el('p', { class: 'hint', text: p.ready ? `不規則支出提撥每月 ${Money.formatTWD(p.monthlyCents)}，目標存量 ${Money.formatTWD(p.targetCents)}。` : '不規則支出記錄滿 3 個月後，才會算提撥與醫療衝擊。' })
+    ]);
+  };
   const savingModeNotice = (health) => {
     const legacy = config.savingMode === 'legacy';
     if (!config.savingModeNoticePending && !legacy) return health.bufferBasis === 'none' ? el('p', { class: 'notice', text: '緩衝預備金每月金額：記錄滿 3 個月後自動算出。' }) : null;
@@ -1368,6 +1397,7 @@ const App = (() => {
       // 1 結論＋要做的事
       el('p', { class: 'home-headline', text: verdict.headline }),
       el('p', { class: 'home-daily', text: `每天可花 ${Money.formatTWD(savingsHealth.dailyLivingCents)}` }),
+      runwayLine(savingsHealth),
       savingModeNotice(savingsHealth),
       actions.length ? el('ol', { class: 'home-actions' }, actions.map(text => el('li', { text }))) : (transferView ? null : el('p', { class: 'home-ok', text: '目前不用做任何事' })),
       statusRows.some(s => s.status.tag === '待確認入帳') ? el('p', {}, [el('button', { type: 'button', class: 'btn small', text: '到帳本確認入帳', onclick: () => $('.tab-btn[data-tab="ledger"]')?.click() })]) : null,
@@ -1378,6 +1408,7 @@ const App = (() => {
       bar,
       // 4 錢在哪裡
       moneyMapView,
+      fortressSection(savingsHealth),
       failedChecks.length ? el('p', { class: 'notice neg', text: `數據對不上：${failedChecks.map(c => `${c.label}（差 ${Money.formatTWD(Math.abs(c.diffCents))}）`).join('、')}` }) : null,
       living.duplicates.length ? el('p', { class: 'notice neg', text: `可能重複記帳：${living.duplicates.map(d => `${d.date.slice(5).replace('-', '/')} ${Money.formatTWD(d.cents)}`).join('、')}，與已確認固定帳同額，餘額會重複計算；請刪其中一筆。` }) : null,
       // 5 生活費：預算滑桿、建議、三條對照線

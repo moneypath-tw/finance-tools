@@ -2765,3 +2765,28 @@ test('不規則提撥：滿 3 個月才算；年化均攤、排除一次性／�
   // 7/1 的 200000 與 6/12 的 100000 相距 19 天、同一窗 → 目標至少 300000；11/30 另一窗 300000
   assert.equal(r.targetCents, 300000);
 });
+
+test('堡壘檢查：cashRunway 見底月、survival 月數、stressTest 失業＋醫療衝擊', () => {
+  const { Planning, PLANNING_RULES } = api;
+  const run = Planning.cashRunway({ startCents: 10000, months: [{ inCents: 0, outCents: 6000 }, { inCents: 0, outCents: 6000 }, { inCents: 5000, outCents: 0 }] });
+  assert.equal(JSON.stringify(run.balances), '[4000,-2000,3000]');
+  assert.equal(run.depletedAt, 2);
+  assert.equal(run.minCents, -2000);
+  // 剛好歸零不算見底
+  assert.equal(Planning.cashRunway({ startCents: 100, months: [{ inCents: 0, outCents: 100 }] }).depletedAt, null);
+  const s = Planning.survival({ moneyMapTotals: { emergencyCents: 300000, bufferCents: 100000, goalCents: 50000, freeCents: 150000, lockedCents: 999999 }, baseMonthlyCents: 100000 });
+  assert.equal(s.reserveMonths, 4);
+  assert.equal(s.allMonths, 6); // locked（投資等）不算
+  assert.equal(Planning.survival({ moneyMapTotals: {}, baseMonthlyCents: 0 }).allMonths, null);
+  assert.deepEqual([...PLANNING_RULES.stressCases.jobLoss.months], [0, 3, 6]);
+  // 起始 600000、月支出 100000、收入 150000；失業後收入 ×0.8＝120000
+  const noShock = Planning.stressTest({ baseCents: 100000, incomeCents: 150000, startCents: 600000 });
+  assert.equal(JSON.stringify(noShock.map(r => r.survived)), '[true,true,true]');
+  assert.equal(noShock[2].minCents, 0); // 失業 6 個月剛好花光，不算見底
+  const shock = Planning.stressTest({ baseCents: 100000, incomeCents: 150000, startCents: 600000, medicalShockCents: 50000 });
+  assert.equal(JSON.stringify(shock.map(r => r.survived)), '[true,true,false]');
+  assert.equal(shock[2].depletedAt, 6);
+  assert.equal(shock[2].gapCents, 50000);
+  // 提撥月額每月都要付
+  assert.equal(Planning.stressTest({ baseCents: 100000, provisionMonthlyCents: 10000, incomeCents: 150000, startCents: 600000, cases: [6] })[0].depletedAt, 6);
+});

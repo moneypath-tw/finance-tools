@@ -161,7 +161,7 @@ try {
   const legacyConfig = { inflationMultipliers: { TW: 1.58, JP: 1.3, EU: 1.291 }, accounts: ['舊帳戶'], budgetLimitsCents: { 食: 1 },
     insuranceRates: { laborInsuranceRate: 0.115, laborInsurancePersonalShare: 0.2, healthInsuranceRate: 0.0517, healthInsurancePersonalShare: 0.3, note: '佔位' },
     quickPlan: { inflationAnnualRate: 0.025 } };
-  const withFlow = { ...envelope, config: { ...sampleConfig, ...legacyConfig, accountProfiles: sampleConfig.accountProfiles.map((a, i) => ({ ...a, id: `probe-${i}` })), recurringCashFlows: [legacyFlow], dashboard: { summaryCards: legacyCards } } };
+  const withFlow = { ...envelope, config: { ...sampleConfig, ...legacyConfig, accountProfiles: sampleConfig.accountProfiles.map((a, i) => ({ ...a, id: `probe-${i}`, initialBalanceCents: 20000000 })), recurringCashFlows: [legacyFlow], dashboard: { summaryCards: legacyCards } } };
   await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify(withFlow))}); true`);
   events.length = 0;
   await go(`${base}/index.html`);
@@ -206,6 +206,15 @@ try {
   await go(`${base}/index.html`);
   const switched = await evaluate(`(() => { const c = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config; return { mode: c.savingMode, notice: c.savingModeNoticePending, offer: [...document.querySelectorAll('.notice button')].some(b => b.textContent.startsWith('改用新算法')) }; })()`);
   check('switch back to the old algorithm persists across reload', switched.mode === 'legacy' && switched.notice === false && switched.offer === true, JSON.stringify(switched));
+  // 堡壘檢查：舊存檔（沒有任何堡壘欄位）載入後，首頁一行存活月數與壓力測試明細都顯示，重載後數字不變
+  const readFortress = `(() => ({ line: document.querySelector('.home-runway')?.textContent || '', rows: [...document.querySelectorAll('.fortress-check li')].map(li => li.textContent) }))()`;
+  const fort1 = await evaluate(readFortress);
+  check('legacy save shows the runway line and the stress rows (0/3/6 months)', /^收入歸零，預備金可撐 \d+\.\d 個月（全部現金 \d+\.\d 個月）$/.test(fort1.line) && fort1.rows.filter(r => r.includes('失業')).length === 2 && fort1.rows.some(r => r.includes('收入照舊')), JSON.stringify(fort1));
+  await evaluate(`document.querySelector('.fortress-check summary')?.click(); true`);
+  await sleep(300);
+  await go(`${base}/index.html`);
+  const fort2 = await evaluate(readFortress);
+  check('runway line and stress rows are identical after reload', fort2.line === fort1.line && JSON.stringify(fort2.rows) === JSON.stringify(fort1.rows), JSON.stringify(fort2));
   // rent paid every 6 months: lump sum on the contract date, monthly average shown in the one-line summary
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');
