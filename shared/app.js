@@ -676,8 +676,8 @@ const App = (() => {
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
       // 新算法的下限還要含緩衝月額（提撥式），收入至少要付得起它；舊算法下限不含，另以 20% 基準補
       savingFloorCents: emergencyMonthlyCents + goalMonthlyCents + (legacyMode ? fixedSavingOtherCents : savingCents),
-      // 月度餘裕＝收入扣掉固定支出、生活費與全部應儲蓄（含成本目標），負數表示計畫超支
-      monthlyFlexCents: plannedIncome - fixedExpense - expenses.livingCents - recommendedSavingCents
+      // 月度餘裕＝收入扣掉固定支出、生活費與全部應儲蓄（含成本目標），負數表示計畫超支；收入與生活費與實際可存同一基準（有實收用實收）
+      monthlyFlexCents: savingsBasis.incomeCents - fixedExpense - savingsBasis.livingCents - recommendedSavingCents
     };
   };
   const recurringSummary = () => { syncStudentLoanFixedExpense(); syncMortgageFixedExpense(); return Money.calcRecurringMonthly(config.recurringCashFlows.filter(flowLinked), config.insuranceRates); };
@@ -1072,7 +1072,6 @@ const App = (() => {
     const monthlyFlex = savingsHealth.monthlyFlexCents;
     const progress = allocationStatuses(savingsHealth);
     const { spendAccounts } = savingsHealth.facts;
-    const fundedSavingCents = savingsHealth.baseAllocation.rows.filter(r => r.key !== 'fixed' && r.key !== 'living').reduce((s, r) => s + r.allocatedCents, 0);
     const accountSelect = (value, onchange) => el('select', { onchange }, config.accountProfiles.map(a => el('option', { value: a.id, text: a.name, selected: value === a.id ? 'selected' : undefined })));
     const requiredSettings = el('details', { class: 'compact-settings' }, [
       el('summary', { text: '必備分配帳戶' }),
@@ -1139,7 +1138,7 @@ const App = (() => {
       { value: 'income', label: '收支｜月收入', amountCents: income, note: hasRecurringIncome ? '多份工作勞健保扣除後粗估合計' : '財務健檢收入' },
       { value: 'fixedExpense', label: '收支｜固定支出', amountCents: fixedExpense, note: '每月固定款項合計' },
       // 收入付完固定支出與生活費後不夠存時要講出實際存得到多少，不能只顯示規劃比率
-      { value: 'recommendedSaving', label: '收支｜應儲蓄', amountCents: savingsHealth.recommendedSavingCents, note: `${fundedSavingCents < savingsHealth.recommendedSavingCents ? `收入只夠存 ${Money.formatTWD(fundedSavingCents)}・` : ''}實際可存率（扣固定支出與生活費後存得到的）${savingsHealth.realistic.rate === null ? '—' : (savingsHealth.realistic.rate * 100).toFixed(1) + '%'}` },
+      { value: 'recommendedSaving', label: '收支｜應儲蓄', amountCents: savingsHealth.recommendedSavingCents, note: `${savingsHealth.realistic.fundedCents < savingsHealth.recommendedSavingCents ? `收入只夠存 ${Money.formatTWD(savingsHealth.realistic.fundedCents)}（收入－固定支出－生活費）・` : ''}${savingsHealth.savingsBasis.ready ? '' : '收入或生活費是估值（還沒有完整一期實收）・'}實際可存率${savingsHealth.realistic.rate === null ? '—' : (savingsHealth.realistic.rate * 100).toFixed(1) + '%'}` },
       { value: 'dailyLiving', label: '收支｜每日生活費', amountCents: savingsHealth.dailyLivingCents, note: `${allocation.unallocatedCents > 0 ? `生活費 ${Money.formatTWD(expenses.livingCents)}＋未分配 ${Money.formatTWD(allocation.unallocatedCents)}` : '生活費預算'}，本月計畫平均；實際剩多少看分配狀態` },
       { value: 'monthlyFlex', label: '收支｜月度餘裕', amountCents: monthlyFlex, note: monthlyFlex < 0 ? '收入不夠付完支出與應儲蓄' : '付完支出、存完應儲蓄後還剩' },
       { value: 'actualSaving', label: '收支｜本月實際儲蓄', amountCents: savingsHealth.actualSavingsCents, note: savingsHealth.health.label },
@@ -1470,6 +1469,9 @@ const App = (() => {
       living.guide ? refToggle : null
     ]);
     // 編輯模式才看的細節（結論模式不放）：說明句、習慣、收入目標、各表格、怎麼算
+    // 來源標示：有實收就寫期數，沒有就明說是計畫值
+    const basisIncomeText = savingsHealth.savingsBasis.incomeReal ? `最近 ${savingsHealth.savingsBasis.incomeCycles} 期實收` : '計畫值';
+    const basisLivingText = savingsHealth.savingsBasis.livingReal ? '最近的實際支出' : '計畫值';
     const detailExtras = el('div', { class: 'home-extras editor-only' }, [
       em.months === null ? null : el('label', { class: 'home-progress' }, [
         el('span', { text: `緊急預備金 ${em.months.toFixed(1)}／${em.targetMonths} 個月` }),
@@ -1490,7 +1492,8 @@ const App = (() => {
           `實際可存率 ${(savingsHealth.rateUsed * 100).toFixed(1)}%，是扣完固定支出與生活費後存得到的。`,
           savingsHealth.realistic.gapCents > 0 ? `想存的比存得到的多 ${Money.formatTWD(savingsHealth.realistic.gapCents)}。` : '想存的金額，收入付得起。',
           '不夠分時，先顧緊急預備金，再顧目標，最後才是緩衝。',
-          savingsHealth.savingsBasis.ready ? `收入與生活費取最近 ${savingsHealth.savingsBasis.cycles} 期的保守值。` : '歷史不足兩期，先用計畫值。',
+          `收入：${basisIncomeText}。`,
+          `生活費：${basisLivingText}。`,
           '收入取平均與中位數較小者，生活費取中位數。',
           savingsHealth.backtest.tested > 0 ? `回測：過去 ${savingsHealth.backtest.tested} 期有 ${savingsHealth.backtest.hits} 期存到預測額。` : '回測：歷史不足，無法回測。',
           savingsHealth.rolling.ready ? `依最近 ${savingsHealth.rolling.cycles} 期累計實得調整。` : '不足兩期，先用基準。',
