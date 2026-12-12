@@ -198,6 +198,14 @@ try {
   // 堡壘規劃新欄位：舊存檔載入、編輯、儲存、重載後仍在，且舊固定收入金額不被動到
   const fortress = await evaluate(`(() => { const c = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config; return { mode: c.savingMode, notice: c.savingModeNoticePending, stress: c.stressCases, debtOnIncome: c.recurringCashFlows.some(f => f.type === 'income' && 'debt' in f) }; })()`);
   check('legacy save gets new fortress defaults and keeps them after edit + reload', fortress.mode === 'derived' && fortress.notice === true && JSON.stringify(fortress.stress) === '{}' && !fortress.debtOnIncome, JSON.stringify(fortress));
+  // 舊存檔首次載入：首頁顯示一次新舊算法差異；一鍵切回舊算法後存檔、重載仍是舊算法
+  const noticeShown = await evaluate(`[...document.querySelectorAll('.notice button')].some(b => b.textContent === '切回舊算法')`);
+  check('legacy save shows the one-time saving-mode notice with a switch-back button', noticeShown === true, String(noticeShown));
+  await evaluate(`[...document.querySelectorAll('.notice button')].find(b => b.textContent === '切回舊算法')?.click(); true`);
+  await sleep(500);
+  await go(`${base}/index.html`);
+  const switched = await evaluate(`(() => { const c = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).config; return { mode: c.savingMode, notice: c.savingModeNoticePending, offer: [...document.querySelectorAll('.notice button')].some(b => b.textContent.startsWith('改用新算法')) }; })()`);
+  check('switch back to the old algorithm persists across reload', switched.mode === 'legacy' && switched.notice === false && switched.offer === true, JSON.stringify(switched));
   // rent paid every 6 months: lump sum on the contract date, monthly average shown in the one-line summary
   await evaluate(`[...document.querySelectorAll('#personal-settings button')].find(b => b.textContent.startsWith('＋租屋')).click(); true`);
   const typedRent = await typeIncome(3, '月租（元）', '8000');
@@ -349,7 +357,7 @@ try {
   // 4d. transfers merged per account, and the living budget suggestion from the chosen accounts' actual spending
   //     (2026-10-22): card spending counts, the card payment (a transfer) and spending from the savings account do not
   const ymBack = (k) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
-  const spendConfig = { ...sampleConfig,
+  const spendConfig = { ...sampleConfig, savingMode: 'legacy',
     ui: { ...sampleConfig.ui, viewMode: 'simple' },
     accountProfiles: [{ id: 'acc-bank', name: '薪轉', nature: 'checking', initialBalanceCents: 0 }, { id: 'acc-card', name: '信用卡', nature: 'credit', initialBalanceCents: 0 }, { id: 'acc-save', name: '儲蓄', nature: 'savings', initialBalanceCents: 5000000 }],
     recurringCashFlows: [

@@ -242,13 +242,39 @@ const Planning = (() => {
       return { ...i, paceCents: pace, months, doneMonth, late: !!(i.targetMonth && (doneMonth === null || doneMonth > i.targetMonth)) };
     });
   };
+  // 不定期支出提撥（個人版預期損失提列）：浮動支出（非一次性）的年化額 ÷ 12 ＝ 每月該提的錢；目標存量＝任一連續 90 天的最大合計。
+  //   today＝'YYYY-MM-DD'；觀察月數＝min(windowMonths, 今天距最早一筆帳目的整月數)，不足 3 個月 ready:false（資料太少不外推）。
+  //   浮動收入不抵減（不確定收入不算資本）。全部整數分。
+  const irregularProvision = ({ entries, today, windowMonths = 12, minMonths = 3, spikeDays = 90 }) => {
+    const dayNo = (s) => { const [y, m, d] = s.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 86400000); };
+    const monthDiff = (a, b) => { const [ay, am, ad] = a.split('-').map(Number), [by, bm, bd] = b.split('-').map(Number); return (by - ay) * 12 + (bm - am) - (bd < ad ? 1 : 0); };
+    const live = (entries || []).filter(e => e.date && e.status !== 'projected' && e.date < today);
+    const first = live.reduce((min, e) => (min === null || e.date < min ? e.date : min), null);
+    const months = first === null ? 0 : Math.max(0, Math.min(windowMonths, monthDiff(first, today)));
+    if (months < minMonths) return { ready: false, months, rows: [], monthlyCents: 0, targetCents: 0 };
+    const [ty, tm, td] = today.split('-').map(Number);
+    const from = new Date(Date.UTC(ty, tm - 1 - windowMonths, td)).toISOString().slice(0, 10);
+    const used = live.filter(e => e.floating && e.type === 'expense' && !e.oneOff && e.date >= from)
+      .map(e => ({ nature: e.nature, day: dayNo(e.date), cents: Math.abs(Money.entryTWDCents(e) ?? 0) })).sort((a, b) => a.day - b.day);
+    const totals = new Map();
+    for (const u of used) totals.set(u.nature, (totals.get(u.nature) || 0) + u.cents);
+    const rows = [...totals].map(([nature, totalCents]) => ({ nature, totalCents, annualCents: Math.round(totalCents * 12 / months) })).sort((a, b) => b.totalCents - a.totalCents);
+    let targetCents = 0, sum = 0, lo = 0;
+    for (let hi = 0; hi < used.length; hi += 1) {
+      sum += used[hi].cents;
+      while (used[hi].day - used[lo].day >= spikeDays) { sum -= used[lo].cents; lo += 1; }
+      targetCents = Math.max(targetCents, sum);
+    }
+    return { ready: true, months, rows, monthlyCents: Math.ceil(rows.reduce((s, r) => s + r.annualCents, 0) / 12), targetCents };
+  };
   // 支應計畫需要的每月淨收入（與 currentMonthSavingsHealth 的應儲蓄同一規則）：
   //   應儲蓄 R(I)＝max(savingFloorCents, 儲蓄率基準 × I)；savingFloorCents＝緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄
   //   minimum＝付得起固定支出與生活費；recommended＝最小的 I 使 I＝支出＋R(I)
-  const requiredIncome = ({ spendCents, savingFloorCents }) => {
+  const requiredIncome = ({ spendCents, savingFloorCents, legacy = false }) => {
     const spend = Math.max(0, Math.round(spendCents || 0));
     const floor = Math.max(0, Math.round(savingFloorCents || 0));
-    return { minimumCents: spend, recommendedCents: Math.max(spend + floor, Math.ceil(spend / (1 - PLANNING_RULES.savingsRateTarget))) };
+    // 新算法：下限已含緩衝月額，收入付得起支出＋下限即可；舊算法保留 20% 無來源基準
+    return { minimumCents: spend, recommendedCents: legacy ? Math.max(spend + floor, Math.ceil(spend / (1 - PLANNING_RULES.savingsRateTarget))) : spend + floor };
   };
   // 要多少工時或時薪才賺得到 needNetCents：只調整一份收入（flow），其他收入照舊（otherNetCents）
   //   淨額換算稅前用這份收入目前的淨額／稅前比例（勞健保大致隨薪資比例）；時薪與工時都無條件進位
@@ -721,6 +747,8 @@ const Planning = (() => {
     // 1. 建議儲蓄＝緊急預備金＋成本目標＋緩衝預備金（三項各自來源，合計不可與總數分家）
     const goalMonthly = sumOf(health.goals || [], g => g.monthlyRequiredCents || 0);
     add('saving-sum', '建議儲蓄＝三項合計', health.recommendedSavingCents, health.emergencyMonthlyCents + goalMonthly + health.savingCents);
+    // 1b. 提撥式緩衝月額＝max(存到其他帳戶的固定儲蓄, 提撥月額＋補缺)（只在新算法且提撥資料夠時成立）
+    if (health.bufferBasis === 'provision') add('provision-sum', '緩衝月額＝提撥＋補缺', health.savingCents, Math.max(health.fixedSavingOtherCents || 0, health.provision.monthlyCents + health.bufferTopUpCents));
     // 2. 月分配：各列加未分配＝收入
     add('allocation-sum', '分配合計＝收入', health.allocation.totalAllocatedCents + health.allocation.unallocatedCents, health.allocation.incomeCents);
     // 3. 存款分佈：各部位加總＝帳戶餘額（可動用＋不可動用－信用卡欠款）
@@ -865,5 +893,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();

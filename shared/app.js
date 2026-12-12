@@ -600,8 +600,27 @@ const App = (() => {
     // 帳戶已夠而省下的錢在本期分配表列入緩衝預備金（不是變成可花的錢）；建議儲蓄、儲蓄率與習慣仍用每月結構數字
     const fixedRequestedCents = facts.noData ? fixedExpense : Object.values(facts.fixedStartLackByAccount).reduce((s, c) => s + c, 0);
     const fixedFreedCents = Math.max(0, fixedExpense - fixedRequestedCents);
-    const savingCents = Math.max(sameAccount ? 0 : recurring.fixedSavingCents, Math.ceil(rateIncome * rateUsed) - emergencyMonthlyCents - goalMonthlyCents, 0);
+    // 存款分佈（錢在哪裡）：與上面 reserved 同一份需求與順序，生活費需求＝spendNeed 扣掉固定部分；緩衝月額的補缺要用到緩衝餘額，所以先算
+    const livingNeedByAccount = Object.fromEntries(Object.entries(spendNeed).map(([id, c]) => [id, Math.max(0, c - (facts.fixedNeedByAccount[id] || 0))]));
+    const moneyMap = Planning.moneyMap({
+      accounts: config.accountProfiles.map(a => ({ id: a.id, name: a.name, nature: a.nature, liquid: isLiquidNature(a.nature) })),
+      balances, fixedNeedByAccount: facts.fixedNeedByAccount, livingNeedByAccount, emergencyAccountId, emergencyExtraAccountId: config.dashboard.emergencyExtraAccountId, emergencyTargetCents, savingAccountId: savingsAccountId,
+      bufferNeedByAccount: Object.fromEntries(fixedFloorsNow(recurring).map(f => [f.accountId, f.bufferCents || 0])),
+      goalSavedByAccount: goals.reduce((m, g) => { m[g.accountId] = (m[g.accountId] || 0) + g.savedCents; return m; }, {})
+    });
+    // 緩衝月額（緩衝預備金每月存多少）：
+    //   新算法 'derived'＝不定期支出提撥月額＋補到目標存量（目標−緩衝餘額，分 emergencyFillMonths 個月補），至少是存到其他帳戶的固定儲蓄；
+    //   提撥資料不足 3 個月（使用者決定 Q1）→ 有滾動儲蓄率就用舊式剩餘，否則 0 並提示；舊算法 'legacy'＝儲蓄率剩餘
+    const provision = Planning.irregularProvision({ entries: ledger.entries, today: Money.ymd(now) });
+    const fixedSavingOtherCents = sameAccount ? 0 : recurring.fixedSavingCents;
+    const legacyMode = config.savingMode === 'legacy';
+    const rateRemainderCents = Math.ceil(rateIncome * rateUsed) - emergencyMonthlyCents - goalMonthlyCents;
+    const bufferTopUpCents = provision.ready ? Math.ceil(Math.max(0, provision.targetCents - moneyMap.totals.bufferCents) / PLANNING_RULES.emergencyFillMonths) : 0;
+    const bufferBasis = legacyMode ? 'rate' : provision.ready ? 'provision' : rolling.ready ? 'rate' : 'none';
+    const savingCents = Math.max(fixedSavingOtherCents, bufferBasis === 'provision' ? provision.monthlyCents + bufferTopUpCents : bufferBasis === 'rate' ? rateRemainderCents : 0, 0);
     const recommendedSavingCents = emergencyMonthlyCents + goalMonthlyCents + savingCents;
+    // 儲蓄率改由結果推導（只供顯示與對照）；舊算法維持原值
+    const rateDerived = !legacyMode && rateIncome > 0 ? recommendedSavingCents / rateIncome : rateUsed;
     const baseAllocation = Planning.allocateMonthly({
       incomeCents: plannedIncome, livingCents: expenses.livingCents, fixedExpenseCents: fixedRequestedCents,
       emergencyMonthlyCents, savingCents: savingCents + fixedFreedCents, livingAccountId: config.dashboard.livingAccountId, fixedExpenseAccountId: config.dashboard.fixedExpenseAccountId,
@@ -611,14 +630,6 @@ const App = (() => {
       emergencyMainRoomCents: config.dashboard.emergencyExtraAccountId && config.dashboard.emergencyMainCapCents > 0
         ? Math.max(0, config.dashboard.emergencyMainCapCents - Math.max(0, balanceAtCycleStart(emergencyAccountId, facts.cycle, balances, { items: recurring.items }) - (spendNeed[emergencyAccountId] || 0))) : null
     });
-    // 存款分佈（錢在哪裡）：與上面 reserved 同一份需求與順序，生活費需求＝spendNeed 扣掉固定部分
-    const livingNeedByAccount = Object.fromEntries(Object.entries(spendNeed).map(([id, c]) => [id, Math.max(0, c - (facts.fixedNeedByAccount[id] || 0))]));
-    const moneyMap = Planning.moneyMap({
-      accounts: config.accountProfiles.map(a => ({ id: a.id, name: a.name, nature: a.nature, liquid: isLiquidNature(a.nature) })),
-      balances, fixedNeedByAccount: facts.fixedNeedByAccount, livingNeedByAccount, emergencyAccountId, emergencyExtraAccountId: config.dashboard.emergencyExtraAccountId, emergencyTargetCents, savingAccountId: savingsAccountId,
-      bufferNeedByAccount: Object.fromEntries(fixedFloorsNow(recurring).map(f => [f.accountId, f.bufferCents || 0])),
-      goalSavedByAccount: goals.reduce((m, g) => { m[g.accountId] = (m[g.accountId] || 0) + g.savedCents; return m; }, {})
-    });
     // 實際額不只看收入（2026-12-11）：收入分不到的用途，先用帳戶裡現有的閒錢補到理想（Planning.topUpAllocation）。
     // 閒錢＝可動用帳戶的「可自由動用」合計－本期還沒轉出去的（那些多半就是這期收入，還躺在薪轉帳戶），同一筆錢不算兩次
     const pendingCents = facts.noData ? 0 : Planning.transferPlan({ rows: baseAllocation.rows, stayAccountIds: facts.incomeAccountIds, accounts: facts.transferFacts, spendingNeed: spendNeedNow(plan, facts, baseAllocation.rows.find(r => r.key === 'living')?.allocatedCents) })
@@ -627,13 +638,14 @@ const App = (() => {
     const allocation = Planning.topUpAllocation(baseAllocation, spareCents);
     // 每日生活費＝分配表給生活費的錢＋分配完沒有用途的錢，跟分配表、生活費狀態是同一個數字
     const spendableCents = (allocation.rows.find(r => r.key === 'living')?.allocatedCents || 0) + allocation.unallocatedCents;
-    const assessed = Planning.assessMonthlySavings({ incomeCents: plannedIncome, fixedExpenseCents: fixedExpense, fixedSavingCents: recurring.fixedSavingCents, actualIncomeCents: actualIncome, actualExpenseCents: actualExpense, daysInMonth, recommendedSavingCents, spendableCents, targetRate: rateUsed });
+    const assessed = Planning.assessMonthlySavings({ incomeCents: plannedIncome, fixedExpenseCents: fixedExpense, fixedSavingCents: recurring.fixedSavingCents, actualIncomeCents: actualIncome, actualExpenseCents: actualExpense, daysInMonth, recommendedSavingCents, spendableCents, targetRate: rateDerived });
     return {
-      ...assessed, moneyMap, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
+      ...assessed, moneyMap, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
       // allocation＝補過閒錢的本期分配（狀態、轉帳、每日生活費用）；baseAllocation＝只看收入的每月結構（首頁結論、收入夠不夠用）
       emergencyMonthlyCents, savingCents, savingsAccountId, goals, allocation, baseAllocation, plan, facts, fixedRequestedCents, fixedFreedCents,
       // 應儲蓄的下限（與上面 savingCents 同一規則）：緊急預備金＋成本目標＋存到其他帳戶的固定儲蓄；Planning.requiredIncome 用
-      savingFloorCents: emergencyMonthlyCents + goalMonthlyCents + (sameAccount ? 0 : recurring.fixedSavingCents),
+      // 新算法的下限還要含緩衝月額（提撥式），收入至少要付得起它；舊算法下限不含，另以 20% 基準補
+      savingFloorCents: emergencyMonthlyCents + goalMonthlyCents + (legacyMode ? fixedSavingOtherCents : savingCents),
       // 月度餘裕＝收入扣掉固定支出、生活費與全部應儲蓄（含成本目標），負數表示計畫超支
       monthlyFlexCents: plannedIncome - fixedExpense - expenses.livingCents - recommendedSavingCents
     };
@@ -912,6 +924,24 @@ const App = (() => {
     return { node, actions: habits.lines.slice(0, 1) };
   };
   // 收入目標：支應計畫所需的淨收入（Planning.requiredIncome）換算成工時或時薪（workTarget），對照法定基本工資
+  // 緩衝月額改由「不規則支出提撥」決定：舊存檔首次載入顯示一次新舊差異，可一鍵切回舊算法（儲蓄率基準）
+  const savingModeNotice = (health) => {
+    const legacy = config.savingMode === 'legacy';
+    if (!config.savingModeNoticePending && !legacy) return health.bufferBasis === 'none' ? el('p', { class: 'notice', text: '緩衝預備金每月金額：記錄滿 3 個月後自動算出。' }) : null;
+    const dismiss = () => { config.savingModeNoticePending = false; IO.markDirty(); renderHealth(); };
+    if (legacy) {
+      return el('p', { class: 'notice' }, [document.createTextNode('目前使用舊算法（緩衝預備金依儲蓄率基準）。 '),
+        el('button', { type: 'button', class: 'btn small', text: '改用新算法（依不規則支出提撥）', onclick: () => { config.savingMode = 'derived'; dismiss(); } })]);
+    }
+    const oldCents = Math.max(health.fixedSavingOtherCents, health.rateRemainderCents, 0);
+    const text = health.bufferBasis === 'provision'
+      ? `緩衝預備金月額改依支出提撥：舊算法 ${Money.formatTWD(oldCents)}，新算法 ${Money.formatTWD(health.savingCents)}。`
+      : '緩衝預備金月額改依支出提撥；記錄滿 3 個月後算出。';
+    return el('p', { class: 'notice', role: 'status' }, [document.createTextNode(`${text} `),
+      el('button', { type: 'button', class: 'btn small', text: '知道了', onclick: dismiss }), document.createTextNode(' '),
+      el('button', { type: 'button', class: 'btn small', text: '切回舊算法', onclick: () => { config.savingMode = 'legacy'; dismiss(); } })]);
+  };
+
   const renderIncomeTarget = (health, recurring) => {
     const fmt = Money.formatTWD;
     const incomes = recurring.items.filter(f => f.type === 'income');
@@ -926,12 +956,12 @@ const App = (() => {
     const wage = Planning.minimumWageOn(Money.ymd(new Date()));
     const minimumHourlyCents = wage.current?.hourlyCents || 0;
     const spendCents = health.fixedExpenseCents + health.expenses.livingCents;
-    const req = Planning.requiredIncome({ spendCents, savingFloorCents: health.savingFloorCents });
+    const req = Planning.requiredIncome({ spendCents, savingFloorCents: health.savingFloorCents, legacy: health.legacyMode });
     const target = (needNetCents) => Planning.workTarget({ needNetCents, otherNetCents, flow, maxMonthlyHours, minimumHourlyCents });
     const weekly = (monthlyHours) => (monthlyHours * 12 / 52).toFixed(1);
     const tiers = [['最低（付得起支出）', req.minimumCents], ['建議（含儲蓄與目標）', req.recommendedCents], ['目前', health.incomeCents]];
     const goalLines = health.goals.filter(g => !g.invalid && g.monthlyRequiredCents > 0).map(g => {
-      const extra = req.recommendedCents - Planning.requiredIncome({ spendCents, savingFloorCents: health.savingFloorCents - g.monthlyRequiredCents }).recommendedCents;
+      const extra = req.recommendedCents - Planning.requiredIncome({ spendCents, savingFloorCents: health.savingFloorCents - g.monthlyRequiredCents, legacy: health.legacyMode }).recommendedCents;
       const t = Planning.workTarget({ needNetCents: extra, flow, maxMonthlyHours, minimumHourlyCents });
       const hrs = t.hoursAtRate === null ? '—' : weekly(t.hoursAtRate);
       const wage = t.wageAtHoursCents === null ? '—' : fmt(t.wageAtHoursCents);
@@ -1338,6 +1368,7 @@ const App = (() => {
       // 1 結論＋要做的事
       el('p', { class: 'home-headline', text: verdict.headline }),
       el('p', { class: 'home-daily', text: `每天可花 ${Money.formatTWD(savingsHealth.dailyLivingCents)}` }),
+      savingModeNotice(savingsHealth),
       actions.length ? el('ol', { class: 'home-actions' }, actions.map(text => el('li', { text }))) : (transferView ? null : el('p', { class: 'home-ok', text: '目前不用做任何事' })),
       statusRows.some(s => s.status.tag === '待確認入帳') ? el('p', {}, [el('button', { type: 'button', class: 'btn small', text: '到帳本確認入帳', onclick: () => $('.tab-btn[data-tab="ledger"]')?.click() })]) : null,
       // 2 本期轉帳（含扣款不夠的一行）
@@ -2491,6 +2522,8 @@ const App = (() => {
     fillFlows();
     const noteInput = el('input', { type: 'text', placeholder: '備註（例如案名、買了什麼）', 'aria-label': '備註' });
     const status = el('p', { class: 'notice', role: 'status' });
+    // 一次性大額（搬家、買車）不代表常態：不列入「不規則支出提撥」的年化均攤
+    const oneOffInput = el('input', { type: 'checkbox', id: 'floating-oneoff' });
     // 編輯已送出的紀錄：帶回表單、存回同一筆（同 id），不是刪掉重記；被刪掉的帳目自動退回新增模式
     const editing = editingFloatingId ? ledger.entries.find(e => e.id === editingFloatingId && e.floating) : null;
     if (!editing) editingFloatingId = null;
@@ -2503,6 +2536,7 @@ const App = (() => {
       amountInput.value = String(Math.abs(editing.amountCents) / 100);
       accSel.value = editing.account;
       noteInput.value = editing.note || '';
+      oneOffInput.checked = editing.oneOff === true;
       // Old entries are edited with the same current fields as new ones, including the recurring-flow link
       fillFlows();
       status.textContent = `正在編輯 ${editing.date} 這筆，改完按「儲存修改」。`;
@@ -2541,7 +2575,7 @@ const App = (() => {
       if (editing) {
         Object.assign(editing, { type, nature: natureSel.value, date: dateInput.value, account: accSel.value,
           amountCents: Money.toCents(type === 'expense' ? -yuan : yuan), essential: type === 'expense' ? false : null,
-          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim() });
+          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim(), oneOff: type === 'expense' && oneOffInput.checked });
         finish();
         return;
       }
@@ -2550,7 +2584,7 @@ const App = (() => {
         category: null, account: accSel.value, currency: 'TWD', rateToTWD: 1,
         amountCents: Money.toCents(type === 'expense' ? -yuan : yuan),
         incomeSource: null, essential: type === 'expense' ? false : null, reimbursable: type === 'expense' ? false : null,
-        status: 'realized', note: noteInput.value.trim()
+        status: 'realized', note: noteInput.value.trim(), oneOff: type === 'expense' && oneOffInput.checked
       });
       finish();
     };
@@ -2572,6 +2606,7 @@ const App = (() => {
         el('div', { class: 'field' }, [el('label', { text: '金額' }), amountInput]),
         el('div', { class: 'field' }, [el('label', { text: '綁定帳戶' }), accSel]),
         el('div', { class: 'field wide' }, [el('label', { text: '備註' }), noteInput]),
+        el('div', { class: 'field wide' }, [el('label', { for: 'floating-oneoff' }, [oneOffInput, document.createTextNode(' 一次性大額，不列入不規則支出提撥（僅支出）')])]),
         el('button', { class: 'btn primary', text: editing ? '儲存修改' : '新增浮動收支', onclick: add }),
         editing ? el('button', { type: 'button', class: 'btn', text: '取消編輯', onclick: cancelEdit }) : null
       ]),
