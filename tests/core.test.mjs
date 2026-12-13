@@ -2273,6 +2273,14 @@ test('livingGuide：極端期壓到邊界、付不起就要求減少、過低視
   // 遠低於人均（不含居住）多半漏記：不建議縮減
   const low = P.livingGuide({ periods: mk([2000, 2500, 1500, 2200]), incomeCents: 6000000, fixedExpenseCents: 1500000, savingCents: 500000 });
   assert.equal(low.verdict, 'lowCheck');
+  // 收入不明（沒記實收也沒計畫收入）：不判斷付不付得起，不建議縮減，只給歷史常態
+  for (const unknown of [null, undefined, NaN]) {
+    const u = P.livingGuide({ periods: mk([30000, 31000, 29000, 30500]), incomeCents: unknown, fixedExpenseCents: 1500000, savingCents: 1000000 });
+    assert.equal(u.verdict, 'unknownIncome');
+    assert.equal(u.affordableCents, null);
+    assert.equal(u.recommendedCents, u.typicalPer30Cents);
+    assert.equal(u.cutCents, 0);
+  }
   // 不足 4 期不套圍籬；沒有期間就未就緒
   assert.equal(P.livingGuide({ periods: mk([20000, 90000]), incomeCents: 9000000 }).clipped, 0);
   assert.equal(P.livingGuide({ periods: [], incomeCents: 1 }).ready, false);
@@ -2903,4 +2911,11 @@ test('複選對應固定項目：只列登記日所在月份，日期不合法�
   assert.deepEqual([...P.flowEventsOfMonth(evs, '2026-12-14').map(e => e.id)], ['recurring-rent-2026-12', 'recurring-net-2026-12']);
   assert.equal(P.flowEventsOfMonth(evs, '').length, 0);
   assert.equal(P.flowEventsOfMonth(evs, '2026-13-01').length, 0);
+});
+
+test('生活費建議的「付得起」收入走實收優先的 livingIncomeCents，不直接讀計畫收入', () => {
+  const src = fs.readFileSync(new URL('../shared/app.js', import.meta.url), 'utf8');
+  assert.match(src, /incomeCents: livingIncomeCents\(health\)/);
+  assert.doesNotMatch(src, /livingGuide\(\{[^\n]*incomeCents: health\.incomeCents/);
+  assert.match(src, /health\.savingsBasis\?\.incomeCents \?\? health\.incomeCents/);
 });
