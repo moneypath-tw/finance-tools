@@ -867,8 +867,11 @@ const Planning = (() => {
     }
     const rawPer30Cents = Math.round(used.reduce((s, p) => s + p.livingCents, 0) * 30 / days);
     const typicalPer30Cents = Math.max(0, Math.round(sum / days));
-    const affordableCents = incomeCents - fixedExpenseCents - savingCents;
+    // 收入不明（沒記實收、也沒計畫收入）：不能判斷付不付得起，不憑空建議縮減，只給歷史常態
+    const known = Number.isFinite(incomeCents);
+    const affordableCents = known ? incomeCents - fixedExpenseCents - savingCents : null;
     const base = { ready: true, days, clipped, rawPer30Cents, typicalPer30Cents, affordableCents, refCents, refLabel: group.label };
+    if (!known) return { ...base, verdict: typicalPer30Cents < refCents * lowRatio ? 'lowCheck' : 'unknownIncome', recommendedCents: typicalPer30Cents, cutCents: 0 };
     if (affordableCents <= 0) return { ...base, verdict: 'unaffordable', recommendedCents: null, cutCents: 0 };
     if (typicalPer30Cents < refCents * lowRatio) return { ...base, verdict: 'lowCheck', recommendedCents: typicalPer30Cents, cutCents: 0 };
     if (typicalPer30Cents > affordableCents) return { ...base, verdict: 'cut', recommendedCents: affordableCents, cutCents: typicalPer30Cents - affordableCents };

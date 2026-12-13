@@ -469,6 +469,8 @@ const App = (() => {
   };
   // 實際生活費的唯一來源（首頁、預算頁都讀這裡）：帳戶核對之間的殘差按天數分攤（Snapshots.livingActual），
   // 不用逐筆明細加總（只記特別花費的人，明細加總不是生活費）。核對不足時 source 為 null，不建議預算
+  // 「付得起」的收入：有實收就用實收（savingsBasis.incomeCents＝最近幾期實收的保守值），否則才用計畫收入；兩者都 0 代表沒記，回 null
+  const livingIncomeCents = (health) => { const c = health.savingsBasis?.incomeCents ?? health.incomeCents; return c > 0 ? c : null; };
   const livingEstimate = (recurring, spendIds, payday, health = null) => {
     const now = new Date();
     // 近 93 天同一筆固定收支記了兩次（排程帳目已確認＋另外手記）：帳戶餘額會少算，首頁提醒刪掉一筆
@@ -485,7 +487,7 @@ const App = (() => {
     const plain = { source: 'snapshot', actual, monthlyCents, suggestedCents: roundUp(monthlyCents), text: `實際生活費每 30 天約 ${Money.formatTWD(monthlyCents)}`, hint: null, duplicates, guide: null, guideLines: [] };
     if (!health) return plain;
     // 建議值＝歷史常態（極端期壓到邊界）與付得起的上限取小；依據與判斷全在 Planning.livingGuide
-    const guide = Planning.livingGuide({ periods: periodList.slice(0, 12).map(p => ({ days: p.days, livingCents: p.total.livingCents })), incomeCents: health.incomeCents, fixedExpenseCents: health.fixedExpenseCents, savingCents: health.recommendedSavingCents, refGroup: config.ui.refGroup });
+    const guide = Planning.livingGuide({ periods: periodList.slice(0, 12).map(p => ({ days: p.days, livingCents: p.total.livingCents })), incomeCents: livingIncomeCents(health), fixedExpenseCents: health.fixedExpenseCents, savingCents: health.recommendedSavingCents, refGroup: config.ui.refGroup });
     if (!guide.ready) return plain;
     const fmt = Money.formatTWD;
     const lines = [];
@@ -761,7 +763,8 @@ const App = (() => {
   const noteLines = (lines) => lines.filter(Boolean).map(text => el('p', { class: 'notice', text }));
   // 「名稱＋細線＋數字」比例列的唯一建構處（同組數字跨項目比較用線長，不用整句話）：
   //   rows＝[{label, value, max?, text}]；線長＝value／max（沒給 max 就用本組最大值），顏色只用變數
-  const meterRows = (rows) => {
+  const meterRows = (allRows) => {
+    const rows = allRows.filter(Boolean); // 沒有資料的列（例如收入不明的「付得起」）不畫
     const top = Math.max(1, ...rows.map(r => r.max ?? r.value));
     return el('ul', { class: 'period-lines meter-rows' }, rows.map(r => {
       const fill = el('span', { class: 'alloc-fill' });
@@ -1332,7 +1335,7 @@ const App = (() => {
     // 固定扣款帳戶檢核（只提醒、不擋）：每個有本期扣款的帳戶一列；需要的錢與缺額取自 transferPlan，不另算
     const debitChecks = savingsHealth.facts.noData ? [] : progress.transfers.checks;
     const actions = [...accountWarnings, ...verdict.fixes, ...flagged.filter(s => !s.status.transfer).map(s => s.status.action).filter(Boolean), ...goalRisks, ...habitsView.actions].slice(0, 3);
-    // 生活費建議值（livingEstimate：核對推算優先，否則逐筆帳目中位數），按下才寫入預算
+    // 生活費建議值（livingEstimate：只用帳戶核對推算，核對不足就不建議；不用逐筆明細加總），按下才寫入預算
     const living = livingEstimate(recurring, spendAccounts.ids, savingsHealth.facts.cycle.payday, savingsHealth);
     // 各固定支出扣款帳戶的最低餘額（每月預存＋緩衝），與轉帳指示、分配表同一份 Planning.fixedReserve
     const floors = fixedFloorsNow(recurring);
@@ -1463,7 +1466,7 @@ const App = (() => {
       ]),
       living.guide ? meterRows([
         { label: '歷史常態', value: living.guide.typicalPer30Cents, text: Money.formatTWD(living.guide.typicalPer30Cents) },
-        { label: '付得起', value: Math.max(0, living.guide.affordableCents), text: Money.formatTWD(Math.max(0, living.guide.affordableCents)) },
+        living.guide.affordableCents === null ? null : { label: '付得起', value: Math.max(0, living.guide.affordableCents), text: Money.formatTWD(Math.max(0, living.guide.affordableCents)) },
         { label: '人均（不含居住）', value: living.guide.refCents, text: Money.formatTWD(living.guide.refCents) }
       ]) : null,
       living.guide ? refToggle : null
