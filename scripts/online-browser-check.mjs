@@ -539,6 +539,41 @@ try {
     legacyEdit.row && legacyEdit.acc === 'legacy-1' && !legacyAfter.rejected && !legacyAfter.accounts && legacyAfter.hua === 'legacy-1' && legacyAfter.inc === 'legacy-1'
     && legacyAfter.float === 'legacy-1|-450000|realized' && legacyAfter.floats === 1 && legacyAfter.cards > 0, JSON.stringify({ legacyEdit, legacyAfter }));
 
+  // edit a general ledger entry: same id, saved back in place; untouched blank fields stay blank
+  const editLedger = { ...sampleLedger, entries: [
+    { id: 'ed-exp', date: `${ymBack(0)}-01`, type: 'expense', category: '餐飲', account: null, amountCents: -12000, feeCents: 1500, essential: false, reimbursable: false, status: 'realized', note: '舊備註', extra: 'keep' },
+    { id: 'ed-tr', date: `${ymBack(1)}-02`, type: 'transfer', category: null, account: 'legacy-1', fromAccount: 'legacy-1', toAccount: 'legacy-2', amountCents: 100000, essential: null, reimbursable: null, status: 'realized', note: '' },
+    { id: 'ed-plan', date: `${ymBack(0)}-03`, type: 'expense', category: '固定支出', account: null, amountCents: -5000, essential: true, reimbursable: false, status: 'projected', note: '' }] };
+  const editConfig = structuredClone(sampleConfig);
+  editConfig.accountProfiles = [{ id: 'legacy-1', name: '甲', nature: 'savings', initialBalanceCents: 0 }, { id: 'legacy-2', name: '乙', nature: 'savings', initialBalanceCents: 0 }];
+  await go(`${base}/README.md`);
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ ...envelope, config: editConfig, ledger: editLedger }))}); true`);
+  await go(`${base}/index.html`);
+  const edited = await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click();
+    const $ = (s) => document.querySelector(s);
+    const btn = (id) => { const row = [...document.querySelectorAll('tr[data-entry-id="' + id + '"]')].find(r => !r.closest('#floating-view'));
+      return row && [...row.querySelectorAll('button')].find(b => b.textContent === '編輯'); };
+    const press = (text) => [...$('#ledger-form').querySelectorAll('button')].find(b => b.textContent === text).click();
+    const planned = !!btn('ed-plan');
+    btn('ed-exp').click(); $('#f-amount').value = '999'; press('取消');
+    const afterCancel = $('#f-amount').value;
+    btn('ed-exp').click(); const filled = [$('#f-amount').value, $('#f-fee').value, $('#f-note').value, $('#f-account').value].join('|');
+    $('#f-amount').value = '200'; $('#f-note').value = '新備註'; press('儲存修改');
+    btn('ed-tr').click(); $('#f-amount').value = '1500'; press('儲存修改');
+    return { planned, afterCancel, filled }; })()`);
+  await go(`${base}/index.html`);
+  const editedSaved = await evaluate(`(() => { const list = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries;
+    const x = list.find(e => e.id === 'ed-exp'), t = list.find(e => e.id === 'ed-tr');
+    return { ids: list.map(e => e.id).filter(id => id.startsWith('ed-')).join(), exp: [x.amountCents, x.feeCents, x.note, x.account, x.essential, x.extra].join('|'), tr: [t.amountCents, t.fromAccount, t.toAccount].join('|') }; })()`);
+  // deleting the row being edited must drop back to add mode, or saving would bring it back
+  const afterDelete = await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click();
+    const press = (text) => [...document.querySelector('tr[data-entry-id="ed-tr"]').querySelectorAll('button')].find(b => b.textContent === text).click();
+    press('編輯'); press('刪除');
+    return [...document.querySelectorAll('#ledger-form button')].map(b => b.textContent).join(); })()`);
+  check('ledger edit: cancel changes nothing; save keeps id, order, fee, blank account; projected rows have no edit button; deleting the edited row leaves add mode',
+    !edited.planned && edited.afterCancel === '' && edited.filled === '120|15|舊備註|' && editedSaved.ids === 'ed-exp,ed-tr,ed-plan'
+    && editedSaved.exp === '-20000|1500|新備註||false|keep' && editedSaved.tr === '150000|legacy-1|legacy-2' && afterDelete === '新增紀錄', JSON.stringify({ edited, editedSaved, afterDelete }));
+
   // 5. framing: a page that embeds the app gets replaced by the app itself
   await go(`${base}/README.md`);
   await evaluate(`document.body.innerHTML = '<iframe src="index.html" width="400" height="300"></iframe>'; true`);

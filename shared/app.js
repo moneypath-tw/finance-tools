@@ -1635,6 +1635,19 @@ const App = (() => {
 
   let lastRateByCurrency = {}; // session 記憶，不持久化
   let editingFloatingId = null; // 浮動收支表單正在編輯的帳目 id；null＝新增模式
+  let editingEntryId = null; // 一般帳目表單正在編輯的帳目 id；null＝新增模式
+  const startFloatingEdit = (id) => { editingFloatingId = id; renderFloating(); $('#floating-view')?.scrollIntoView({ block: 'start' }); };
+  // 浮動帳目欄位不同，交給浮動收支表單；其他帳目帶回帳本表單
+  const startEntryEdit = (entry) => {
+    if (entry.floating) { startFloatingEdit(entry.id); return; }
+    editingEntryId = entry.id;
+    renderLedgerForm();
+    renderLedgerList();
+    $('#ledger-form').scrollIntoView({ block: 'start' });
+  };
+  const stopEntryEdit = () => { editingEntryId = null; renderLedgerForm(); renderLedgerList(); };
+  // 預測帳目走「確認入帳」；推算轉帳改了會在下次重算被蓋掉，所以兩者不給編輯
+  const canEditEntry = (e) => e.status !== 'projected' && !e.inferredFromSnapshot;
   // 前一個月初到下個月底的固定項目排程，供新增帳目「對應固定項目」選擇
   const linkableFlowEvents = (type) => {
     const t = new Date(), ymd = (y, m, d) => Money.ymd(new Date(y, m, d));
@@ -1713,7 +1726,11 @@ const App = (() => {
       amountInput.value = String((ev.cents - fee) / 100);
       feeInput.value = fee ? String(fee / 100) : '';
     });
-    const addBtn = el('button', { class: 'btn primary', text: '新增紀錄', onclick: addEntry });
+    const editing = ledger.entries.find(e => e.id === editingEntryId) || null;
+    if (!editing) editingEntryId = null;
+    const addBtn = el('button', { class: 'btn primary', text: editing ? '儲存修改' : '新增紀錄', onclick: addEntry });
+    const editNote = editing ? el('p', { class: 'notice', role: 'status', text: `正在編輯 ${editing.date} 這筆，改完按「儲存修改」。` }) : null;
+    const cancelBtn = editing ? el('button', { type: 'button', class: 'btn', text: '取消', onclick: stopEntryEdit }) : null;
 
     const catField = el('div', { class: 'field', id: 'f-category-field' }, [el('label', { text: '分類' }), catSel]);
     const accField = el('div', { class: 'field', id: 'f-account-field' }, [el('label', { text: '帳戶' }), accSel]);
@@ -1745,12 +1762,47 @@ const App = (() => {
       el('div', { class: 'field', id: 'f-essential-field' }, [essentialChk]),
       el('div', { class: 'field', id: 'f-reimb-field' }, [reimbChk]),
       el('div', { class: 'field wide' }, [el('label', { text: '備註' }), noteInput]),
-      addBtn
+      editNote, addBtn, cancelBtn
     );
     accField.style.display = '';
     toAccField.style.display = 'none';
     incomeSourceField.style.display = 'none';
     fillFlowChoices();
+    if (editing) fillEntryForm(editing);
+  };
+
+  // 把舊帳目帶回目前的表單；分類等已從設定移除的值也保留成選項，存檔時不會被悄悄換掉
+  const fillEntryForm = (entry) => {
+    const pick = (id, value) => {
+      const sel = $(id);
+      if (!value) return;
+      if (![...sel.options].some(o => o.value === value)) sel.append(el('option', { value, text: accountName(value) || value }));
+      sel.value = value;
+    };
+    const typeSel = $('#f-type');
+    typeSel.value = entry.type;
+    typeSel.dispatchEvent(new Event('change'));
+    // 固定項目的實際入帳：類型跟著固定項目，不能改
+    typeSel.disabled = !!entry.recurringFlowId;
+    if (entry.recurringFlowId) $('#f-flow-field').style.display = 'none';
+    $('#f-date').value = entry.date;
+    pick('#f-category', entry.category);
+    pick('#f-account', entry.type === 'transfer' ? entry.fromAccount : entry.account);
+    // 原本沒填的欄位保持沒填：不然下拉選單的第一項會在存檔時被悄悄寫進去
+    const keepBlank = (id) => { $(id).prepend(el('option', { value: '', text: '（未指定）' })); $(id).value = ''; };
+    if (!entry.category && (entry.type === 'expense' || entry.type === 'wishlist')) keepBlank('#f-category');
+    if (!entry.account && (entry.type === 'expense' || entry.type === 'income')) keepBlank('#f-account');
+    if (!entry.incomeSource && entry.type === 'income') keepBlank('#f-income-source');
+    pick('#f-to-account', entry.toAccount);
+    pick('#f-currency', entry.currency || 'TWD');
+    pick('#f-income-source', entry.incomeSource);
+    $('#f-rate-field').style.display = (entry.currency || 'TWD') === 'TWD' ? 'none' : '';
+    $('#f-rate').value = (entry.currency || 'TWD') === 'TWD' ? '' : String(entry.rateToTWD);
+    $('#f-amount').value = String(Math.abs(entry.amountCents) / 100);
+    $('#f-fee').value = entry.feeCents ? String(entry.feeCents / 100) : '';
+    $('#f-essential').checked = entry.type === 'expense' ? !!entry.essential : true;
+    $('#f-reimb').checked = entry.reimbursable === true;
+    $('#f-note').value = entry.note || '';
   };
 
   const addEntry = () => {
@@ -1768,7 +1820,9 @@ const App = (() => {
     if (type === 'transfer' && $('#f-account').value === $('#f-to-account').value) { alert('轉出與轉入帳戶不可相同'); return; }
     const rawFee = type === 'expense' ? Number($('#f-fee').value || 0) : 0;
     if (!Number.isFinite(rawFee) || rawFee < 0) { alert('手續費不可為負數'); return; }
-    const linked = linkableFlowEvents(type).find(ev => ev.id === $('#f-flow').value);
+    if (!Validation.isValidDate($('#f-date').value)) { alert('請選擇日期'); return; }
+    const editing = ledger.entries.find(e => e.id === editingEntryId) || null;
+    const linked = editing?.recurringFlowId ? undefined : linkableFlowEvents(type).find(ev => ev.id === $('#f-flow').value);
     if (linked && currency !== 'TWD') { alert('對應固定項目的帳目請用台幣記'); return; }
     const entry = {
       id: linked ? linked.id : createEntryId(),
@@ -1776,13 +1830,13 @@ const App = (() => {
       ...(rawFee ? { feeCents: Money.toCents(rawFee) } : {}),
       date: $('#f-date').value,
       type,
-      category: type === 'income' ? null : $('#f-category').value,
-      account: type === 'wishlist' ? null : $('#f-account').value,
+      category: type === 'income' ? null : $('#f-category').value || null,
+      account: type === 'wishlist' ? null : $('#f-account').value || null,
       fromAccount: type === 'transfer' ? $('#f-account').value : null,
       toAccount: type === 'transfer' ? $('#f-to-account').value : null,
       currency, rateToTWD,
       amountCents: Money.toCents(amountYuan),
-      incomeSource: type === 'income' ? $('#f-income-source').value : null,
+      incomeSource: type === 'income' ? $('#f-income-source').value || null : null,
       essential: type === 'expense' ? $('#f-essential').checked : null,
       reimbursable: type === 'expense' ? $('#f-reimb').checked : null,
       status: type === 'wishlist' ? 'want' : 'realized',
@@ -1793,6 +1847,10 @@ const App = (() => {
       ledger.entries = ledger.entries.filter(e => e.id !== linked.id);
       entry.category = type === 'income' ? null : '固定支出';
       entry.essential = type === 'expense' ? linked.item.essential !== false : null;
+    }
+    if (editing) {
+      saveEditedEntry(editing, entry, linked);
+      return;
     }
     ledger.entries.push(entry);
     syncInferredTransfers();
@@ -1806,12 +1864,28 @@ const App = (() => {
     renderLedger();
   };
 
+  // 存回同一筆（同 id、原位置），表單沒有的欄位照舊；改成對應固定項目時，換成那一筆固定收支的實際入帳
+  const saveEditedEntry = (editing, entry, linked) => {
+    const { feeCents, ...kept } = editing;
+    const next = { ...kept, ...entry, id: linked ? linked.id : editing.id };
+    if (editing.type === 'wishlist' && entry.type === 'wishlist') next.status = editing.status;
+    ledger.entries = ledger.entries.filter(e => e === editing || e.id !== next.id);
+    ledger.entries[ledger.entries.indexOf(editing)] = next;
+    editingEntryId = null;
+    syncInferredTransfers();
+    IO.markDirty();
+    renderLedgerForm();
+    renderLedger();
+  };
+
   const deleteEntry = (id) => {
     // 使用者刪掉自動推算的轉帳＝不同意這個推算，記下來不再自動補回
     if (ledger.entries.find(e => e.id === id)?.inferredFromSnapshot) ledger.dismissedInferred = [...(ledger.dismissedInferred || []), id];
     ledger.entries = ledger.entries.filter((e) => e.id !== id);
     syncInferredTransfers();
     IO.markDirty();
+    // 正在編輯的那筆被刪掉：表單回到新增模式，否則按「儲存修改」會把它加回來
+    if (id === editingEntryId) stopEntryEdit();
     renderLedger();
   };
   // 固定項目產生的預測帳目要能確認成已入帳：分配狀態的「已付／已轉入」與帳戶餘額只算已入帳的帳目
@@ -1846,7 +1920,7 @@ const App = (() => {
             el('div', { class: 'mono notice', text: '≈ ' + Money.formatMoney(twdEquivalent, 'TWD') })
           ])
         : el('td', { class: e.amountCents < 0 ? 'neg mono' : 'mono', text: Money.formatMoney(e.amountCents, currency) });
-      return el('tr', { 'data-entry-id': e.id }, [
+      return el('tr', { 'data-entry-id': e.id, class: e.id === editingEntryId ? 'editing' : null }, [
         el('td', {}, [document.createTextNode(e.date), e.status === 'projected' ? el('span', { class: 'badge', text: '預測' }) : null]),
         el('td', { text: e.floating ? `浮動${typeLabel}（${e.nature}）` : typeLabel + (e.type === 'income' && e.incomeSource ? `（${e.incomeSource}）` : '') }),
         el('td', { text: e.type === 'transfer' ? `${accountName(e.fromAccount)} → ${accountName(e.toAccount)}` : ([e.category, e.account ? accountName(e.account) : null].filter(Boolean).join('／') || '—') }),
@@ -1854,7 +1928,7 @@ const App = (() => {
         el('td', { text: e.type === 'expense' ? (e.essential ? '必要' : '非必要') : '—' }),
         el('td', { text: e.type === 'expense' ? (e.reimbursable ? '可報銷' : '—') : '—' }),
         el('td', { text: [e.note, e.feeCents > 0 ? `含手續費 ${Money.formatMoney(e.feeCents, currency)}` : '', e.recurringFlowId && e.status === 'realized' ? '固定項目實際入帳' : ''].filter(Boolean).join('・') }),
-        el('td', {}, [e.status === 'projected' ? el('input', { type: 'number', min: '1', step: '1', class: 'confirm-amount', 'aria-label': '實際金額（元）', value: String(Math.abs(e.amountCents) / 100) }) : null, e.status === 'projected' ? el('button', { class: 'btn small', text: '確認入帳', onclick: (ev) => confirmEntry(e.id, ev.target.parentElement.querySelector('.confirm-amount')?.value) }) : null, el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])
+        el('td', {}, [e.status === 'projected' ? el('input', { type: 'number', min: '1', step: '1', class: 'confirm-amount', 'aria-label': '實際金額（元）', value: String(Math.abs(e.amountCents) / 100) }) : null, e.status === 'projected' ? el('button', { class: 'btn small', text: '確認入帳', onclick: (ev) => confirmEntry(e.id, ev.target.parentElement.querySelector('.confirm-amount')?.value) }) : null, canEditEntry(e) ? el('button', { type: 'button', class: 'btn small', text: '編輯', onclick: () => startEntryEdit(e) }) : null, el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])
       ]);
     };
     for (const e of split.recent) body.appendChild(entryRow(e));
@@ -2645,7 +2719,6 @@ const App = (() => {
       fillFlows();
       status.textContent = `正在編輯 ${editing.date} 這筆，改完按「儲存修改」。`;
     }
-    const startEdit = (id) => { editingFloatingId = id; renderFloating(); $('#floating-view')?.scrollIntoView({ block: 'start' }); };
     const cancelEdit = () => { editingFloatingId = null; renderFloating(); };
     const add = () => {
       const chosen = chosenEvents();
@@ -2742,7 +2815,7 @@ const App = (() => {
           el('td', { text: `${e.type === 'income' ? '收入' : '支出'}｜${e.nature}` }), el('td', { text: accountName(e.account) }),
           el('td', { class: e.amountCents < 0 ? 'neg mono' : 'mono', text: Money.formatTWD(Money.entryTWDCents(e) ?? 0) }),
           el('td', { text: e.note || '' }),
-          el('td', {}, [el('button', { type: 'button', class: 'btn small', text: '編輯', onclick: () => startEdit(e.id) }), el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])])))
+          el('td', {}, [el('button', { type: 'button', class: 'btn small', text: '編輯', onclick: () => startFloatingEdit(e.id) }), el('button', { class: 'btn small danger', text: '刪除', onclick: () => deleteEntry(e.id) })])])))
       ])])]) : null
     );
   };
