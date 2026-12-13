@@ -479,8 +479,8 @@ try {
     boxes.slice(0, 2).forEach(b => { b.checked = true; b.dispatchEvent(new Event('change', { bubbles: true })); });
     const locked = box.querySelector('input[type=number]').disabled;
     boxes.forEach(b => { b.checked = false; b.dispatchEvent(new Event('change', { bubbles: true })); });
-    return { n: boxes.length, onlyMonth: months.every(m => m === '${ymBack(1)}'), locked, free: !box.querySelector('input[type=number]').disabled }; })()`);
-  check('floating form lists only the date month of fixed items, multi-tick locks the amount, untick frees it', multiPick.n >= 1 && multiPick.onlyMonth && multiPick.free && (multiPick.n < 2 || multiPick.locked), JSON.stringify(multiPick));
+    const cb = boxes[0]?.getBoundingClientRect(); return { small: !cb || (cb.height <= 24 && cb.width <= 24), n: boxes.length, onlyMonth: months.every(m => m === '${ymBack(1)}'), locked, free: !box.querySelector('input[type=number]').disabled }; })()`);
+  check('floating form lists only the date month of fixed items, multi-tick locks the amount, untick frees it', multiPick.n >= 1 && multiPick.small && multiPick.onlyMonth && multiPick.free && (multiPick.n < 2 || multiPick.locked), JSON.stringify(multiPick));
   const afterFloat = await spendView();
   check('floating expense saved from its own block, listed by nature, and kept out of living spend', floating.e === `expense|旅遊|acc-card|-3000000|${ymBack(1)}-15` && floating.view && afterFloat.slider === '15000' && !afterFloat.button && afterFloat.hint, JSON.stringify({ ...floating, button: afterFloat.button }));
 

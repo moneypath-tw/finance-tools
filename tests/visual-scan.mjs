@@ -15,7 +15,7 @@ export const SPEC = {
   'border-radius': ['var(--radius)', 'var(--radius-sm)', '999px', '50%', '0'],
   gap: ['0', '4px', '8px', '12px', '16px'],
   'line-height': ['1.5', '1.6'],
-  'min-height': ['36px', '40px', '100vh']
+  'min-height': ['0', '36px', '40px', '100vh']
 };
 // Relative sizes keep proportion to their parent, so they are not a new step on the scale.
 const RELATIVE_FONT = /^(\d*\.?\d+em|inherit|smaller|larger)$/;
