@@ -3192,3 +3192,15 @@ test('核對：固定收支實際入帳缺匯率，期間提示缺匯率而不�
   const [p] = Snap.periods(snaps, flows, [{ id: 'recurring-rent-2026-01', recurringFlowId: 'rent', date: '2026-01-05', type: 'expense', account: 'main', currency: 'USD', amountCents: -30000, status: 'realized' }]);
   assert.equal(p.total.issues.find(i => i.code === 'noRate')?.count, 1);
 });
+
+test('對帳差額：沒指定帳戶的固定支出、手記收支，與推算出的轉帳，都不再報成少記', () => {
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { x: 1000000, y: 0 } }, { id: 'b', date: '2026-02-01', balances: { x: 900000, y: 0 } }];
+  const rent = [{ type: 'expense', grossCents: 100000, dayOfMonth: 5 }];
+  assert.equal(Snap.periods(snaps, rent, [])[0].total.unrecordedCents, 0, '沒指定帳戶的固定支出');
+  const manual = (type, cents) => ({ id: type, date: '2026-01-10', type, amountCents: cents, currency: 'TWD', rateToTWD: 1, status: 'posted' });
+  assert.equal(Snap.periods(snaps, [], [manual('expense', -130000), manual('income', 30000)])[0].total.unrecordedCents, 0, '沒指定帳戶的手記收支');
+  const moved = [snaps[0], { ...snaps[1], balances: { x: 900000, y: 100000 } }];
+  const p = Snap.periods(moved, [], [], new Set(['x']));
+  assert.equal(p[0].total.unrecordedCents, 0, '轉到不計入帳戶的推算轉帳');
+  assert.equal(Snap.rollingAverage(p, null).unrecordedCents, 0);
+});

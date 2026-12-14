@@ -2668,7 +2668,7 @@ const App = (() => {
             el('p', { class: 'notice', text: `＋生活花費 ${outflowText(shown.living)}` }),
             shown.floating ? el('p', { class: 'notice', text: `浮動支出 ${Money.formatTWD(shown.floating)}（固定＋浮動＋生活＝支出）` }) : null,
             el('p', { class: 'notice', text: shown.asset === null ? '總資產變化資料不足' : `總資產${short ? '' : '每 30 天'}變化 ${Money.formatTWD(shown.asset)}` }),
-            roll.unrecordedCents ? el('p', { class: 'notice neg', text: `這段各期合計 ${Money.formatTWD(roll.unrecordedCents)} 對不上帳` }) : null
+            roll.unrecordedCents ? el('p', { class: 'notice neg', text: `各期對不上帳合計 ${Money.formatTWD(roll.unrecordedCents)}（不互抵）` }) : null
           ]) : null;
           return [rollView, el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-each' }, [el('summary', { text: `逐期明細（${periods.length} 期）` }), periodLines(periodSplit.recent), ...periodSplit.older.map(g => el('details', { class: 'compact-settings', 'data-collapse-id': `periods-older-${g.ym}` }, [el('summary', { text: `${g.ym}（${g.rows.length} 期）` }), periodLines(g.rows)])), el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-full-table' }, [el('summary', { text: '完整欄位表' }), periodTable(periods)])])];
         })(),

@@ -162,7 +162,7 @@ const Snapshots = (() => {
         const nextDay = (ymd) => Money.ymd(new Date(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + 1));
         const { matched } = Planning.fixedEntryMatch({ entries, items: flows, from: nextDay(earliest), to: nextDay(b.date) });
         matchedIds = matched;
-        const noAccount = entries.filter(e => !e.account && e.type !== 'transfer' && !e.recurringFlowId && !matched.has(e.id) && e.date > a.date && e.date <= b.date);
+        const noAccount = entries.filter(e => !e.account && e.type !== 'transfer' && e.status !== 'projected' && !e.recurringFlowId && !matched.has(e.id) && e.date > a.date && e.date <= b.date);
         unassignedIn += Money.sumLedger(noAccount).incomeCents;
         floatingOutCents += Money.sumLedger(noAccount.filter(e => e.floating)).expenseCents;
         const resid = new Map(accounts.map(x => [x.id, x.changeCents - x.inCents - x.savingCents + x.fixedOutCents]));
@@ -188,7 +188,6 @@ const Snapshots = (() => {
         for (const x of accounts) {
           x.unrecordedCents = resid.has(x.id) ? snapNoise(resid.get(x.id)) : null;
         }
-        total.unrecordedCents = [...resid].reduce((s, [id, v]) => s + (all.has(id) ? snapNoise(v) : 0), 0);
         total.floatingInCents = floatingInCents;
         total.floatingOutCents = floatingOutCents;
         // 為什麼對不上：只列程式查得到的原因，每項附帳戶與金額，畫面逐項顯示
@@ -201,6 +200,9 @@ const Snapshots = (() => {
           extraTransfer.set(t.fromAccountId, (extraTransfer.get(t.fromAccountId) || 0) - t.cents);
           extraTransfer.set(t.toAccountId, (extraTransfer.get(t.toAccountId) || 0) + t.cents);
         }
+        // Total gap = what the recorded items still do not explain: inferred transfers and items with no account are explained
+        const gap = [...resid].reduce((s, [id, v]) => s + (all.has(id) ? snapNoise(v - (extraTransfer.get(id) || 0)) : 0), 0);
+        total.unrecordedCents = snapNoise(gap - unassignedIn + unassignedFixed + Money.sumLedger(noAccount).expenseCents);
         total.inferredTransfers = inferred;
         for (const t of inferred) issues.push({ code: 'inferredTransfer', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.cents });
         issues.push(...recorded);
