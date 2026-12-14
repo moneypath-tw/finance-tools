@@ -390,5 +390,47 @@ const Snapshots = (() => {
     }
   };
 
-  return { occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue };
+  // 核對表單的資料（畫面只負責顯示）：該日期已有紀錄就回那一筆，避免拿別天的數字蓋掉它；
+  // 沒有才沿用它之前最近一次的餘額（沒有更早的就留空）。opens(id)＝這個帳戶在此日期可填期初
+  const formState = (snapshots, date) => {
+    const sorted = [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
+    const existing = sorted.find((s) => s.date === date);
+    const prior = sorted.filter((s) => s.date < date);
+    const previous = prior[prior.length - 1];
+    const source = existing || previous;
+    return {
+      existing, previous,
+      balances: { ...(source?.balances || {}) },
+      openings: { ...(existing?.openings || {}) },
+      note: existing?.note || '',
+      opens: (id) => Number.isInteger(existing?.openings?.[id]) || (prior.length > 0 && !prior.some((s) => Number.isInteger(s.balances?.[id])))
+    };
+  };
+
+  // 表單存成紀錄。form.balances 要含表單上的每個帳戶（空白＝undefined）、form.openings 只含有顯示期初欄的帳戶；
+  // 表單上沒有的帳戶與欄位一律照舊保留。changes＝覆蓋既有紀錄會改掉的項目，畫面須先列出並確認
+  const buildRecord = (existing, form, makeId) => {
+    const merged = (old, edits) => {
+      const out = { ...(old || {}) };
+      for (const [id, v] of Object.entries(edits)) { if (v === undefined) delete out[id]; else out[id] = v; }
+      return out;
+    };
+    const balances = merged(existing?.balances, form.balances);
+    const openings = merged(existing?.openings, form.openings);
+    Object.keys(openings).forEach((id) => { if (balances[id] === undefined) delete openings[id]; });
+    const next = { ...(existing || {}), id: existing?.id || makeId(), date: form.date, balances, openings, note: form.note.trim() };
+    if (!Object.keys(openings).length) delete next.openings;
+    const changes = [];
+    if (existing) {
+      for (const [field, after] of [['balances', balances], ['openings', openings]]) {
+        const before = existing[field] || {};
+        for (const id of new Set([...Object.keys(before), ...Object.keys(after)]))
+          if (before[id] !== after[id]) changes.push({ field, id, from: before[id], to: after[id] });
+      }
+      if ((existing.note || '') !== next.note) changes.push({ field: 'note', from: existing.note || '', to: next.note });
+    }
+    return { next, changes };
+  };
+
+  return { formState, buildRecord, occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue };
 })();

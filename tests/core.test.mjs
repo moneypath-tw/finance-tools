@@ -2540,7 +2540,14 @@ test('核對：新帳戶填了期初餘額就照填的算（本來就有的錢�
 test('核對表單：新帳戶的期初欄位存進 openings，只給沒有紀錄的帳戶', () => {
   const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
   assert.match(src, /openingInputs\[a\.id\] = el\('input'/);
-  assert.match(src, /\{ openings \} : \{\}/);
+  // 只給沒有更早紀錄的帳戶（規則在 Snapshots.formState 的 opens），存檔經 buildRecord
+  assert.match(src, /openingBoxes\[a\.id\]\.hidden = !formData\.opens\(a\.id\)/);
+  const list = [{ id: 's1', date: '2026-01-01', balances: { a: 1 } }];
+  assert.equal(Snap.formState(list, '2026-02-01').opens('a'), false);
+  assert.equal(Snap.formState(list, '2026-02-01').opens('b'), true);
+  assert.equal(Snap.formState([], '2026-02-01').opens('b'), false);
+  const { next } = Snap.buildRecord(undefined, { date: '2026-02-01', balances: { b: 5 }, openings: { b: 3 }, note: '' }, () => 'n');
+  assert.equal(next.openings.b, 3);
 });
 
 // 更新快取的 cache.put 必須交給 waitUntil：否則 service worker 可能在寫完前被結束，離線快取停在舊版（瀏覽器實測 3b 偶發失敗的根因）
@@ -3017,4 +3024,56 @@ test('每月金額與每次實付只有一套換算，排程與回修互為反�
   }
   const src = ['shared/planning.js', 'shared/app.js'].map(f => fs.readFileSync(path.join(root, f), 'utf8')).join('');
   assert.ok(!/monthly \* cycle|amountCents \|\| 0\) \* cycle|amounts\.reduce|incomes\.reduce/.test(src), '換算或平均又另寫了一份');
+});
+
+// 核對表單的兩個資料遺失（2026-12-14）：原始紀錄不得被重存或改日期覆蓋
+const snapHistory = () => ([
+  { id: 's1', date: '2026-01-01', balances: { a: 100000 }, note: '一月' },
+  { id: 's2', date: '2026-02-01', balances: { a: 90000, b: 50000 }, openings: { b: 30000 }, note: '二月' },
+  { id: 's3', date: '2026-03-01', balances: { a: 70000, b: 60000 }, note: '三月' }
+]);
+const formOf = (state, ids) => ({
+  date: state.existing?.date,
+  balances: Object.fromEntries(ids.map((id) => [id, state.balances[id]])),
+  openings: Object.fromEntries(ids.filter(state.opens).map((id) => [id, state.openings[id]])),
+  note: state.note
+});
+
+test('同一天重存：原本填的期初保留，沒改任何欄位就沒有變更', () => {
+  const list = snapHistory();
+  const state = Snap.formState(list, '2026-02-01');
+  assert.equal(state.opens('b'), true);
+  const { next, changes } = Snap.buildRecord(state.existing, formOf(state, ['a', 'b']), () => 'new');
+  assert.deepEqual(plain(next), list[1]);
+  assert.equal(changes.length, 0);
+});
+
+test('選舊日期帶入那一筆的餘額與備註，不是最新的；改了才列出覆蓋差異', () => {
+  const state = Snap.formState(snapHistory(), '2026-01-01');
+  assert.equal(state.existing.id, 's1');
+  assert.deepEqual(plain(state.balances), { a: 100000 });
+  assert.equal(state.note, '一月');
+  const { changes } = Snap.buildRecord(state.existing, { ...formOf(state, ['a', 'b']), balances: { a: 80000, b: undefined } }, () => 'new');
+  assert.deepEqual(plain(changes), [{ field: 'balances', id: 'a', from: 100000, to: 80000 }]);
+});
+
+test('沒有紀錄的日期只沿用它之前的餘額；表單沒有的帳戶與欄位照舊保留', () => {
+  const list = snapHistory();
+  const between = Snap.formState(list, '2026-02-15');
+  assert.equal(between.existing, undefined);
+  assert.deepEqual(plain(between.balances), { a: 90000, b: 50000 });
+  assert.equal(between.note, '');
+  assert.deepEqual(plain(Snap.formState(list, '2025-12-01').balances), {});
+  // 帳戶 b 已從設定移除（表單上沒有欄位）：覆蓋時它的餘額與期初不能消失
+  const old = Snap.formState(list, '2026-02-01').existing;
+  const { next } = Snap.buildRecord(old, { date: old.date, balances: { a: 1 }, openings: {}, note: '' }, () => 'new');
+  assert.equal(next.balances.b, 50000);
+  assert.equal(next.openings.b, 30000);
+});
+
+test('核對表單只經 Snapshots.formState／buildRecord 讀寫紀錄', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.match(src, /Snapshots\.formState\(ledger\.snapshots, dateInput\.value\)/);
+  assert.match(src, /Snapshots\.buildRecord\(/);
+  assert.ok(!/const next = \{ id: same\?\.id/.test(src), '紀錄不得在畫面層自己組');
 });

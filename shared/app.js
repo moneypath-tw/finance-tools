@@ -2457,14 +2457,14 @@ const App = (() => {
 
     const accounts = config.accountProfiles;
     const sorted = [...ledger.snapshots].sort((a, b) => a.date.localeCompare(b.date));
-    const last = sorted[sorted.length - 1];
     const nameOf = (id) => accounts.find(a => a.id === id)?.name || id;
-    const inputs = {}, openingInputs = {};
+    const inputs = {}, openingInputs = {}, openingBoxes = {}, prevCells = {};
     const floorById = Object.fromEntries(fixedFloorsNow().map(f => [f.accountId, f]));
     const dateInput = el('input', { type: 'date', value: localToday() });
     const noteInput = el('input', { type: 'text', placeholder: '想到再寫，例如：繳了年度保險' });
     const status = el('p', { class: 'notice', text: snapshotMessage });
     snapshotMessage = '';
+    const saveBtn = el('button', { class: 'btn primary', text: '儲存核對', onclick: () => saveForm() });
     put(box,
       el('h3', { text: '記下各帳戶目前的數字' }),
       el('p', { class: 'notice', text: '不用記每一筆花費：照網銀或存摺上的餘額填，沒變的帳戶直接沿用上次的數字。' }),
@@ -2472,32 +2472,68 @@ const App = (() => {
       el('div', { class: 'table-scroll' }, [el('table', {}, [
         el('thead', {}, [el('tr', {}, [el('th', { text: '帳戶' }), el('th', { text: '上次' }), el('th', { text: '這次餘額（元）' })])]),
         el('tbody', {}, accounts.map(a => {
-          const prev = last?.balances?.[a.id];
-          inputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', value: prev !== undefined ? Money.toYuan(prev) : '' });
+          inputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono' });
           // 以前沒填過的帳戶：可填它一開始有多少，沒填就以 0 計（推算在 Snapshots.periods）。第一次核對沒有「上一期」，不用填
-          if (sorted.length && !sorted.some(s => s.balances?.[a.id] !== undefined)) openingInputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', placeholder: '空白＝0（從別處轉入）' });
+          openingInputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', placeholder: '空白＝0（從別處轉入）' });
+          openingBoxes[a.id] = el('div', {}, [el('small', { text: '期初餘額（選填）' }), openingInputs[a.id]]);
+          prevCells[a.id] = el('td', { class: 'mono' });
           // 有固定扣款的帳戶才有下限（Planning.accountFloors）；填的餘額低於下限只標紅提醒，不擋儲存
           const floor = floorById[a.id];
           const hint = el('small', { class: 'mono', text: floor ? `扣款前一天至少 ${Money.formatTWD(floor.beforeCents)}` : '' });
           if (floor) {
             const mark = () => hint.classList.toggle('neg', inputs[a.id].value !== '' && Money.toCents(Number(inputs[a.id].value)) < floor.beforeCents);
-            inputs[a.id].addEventListener('input', mark); mark();
+            inputs[a.id].addEventListener('input', mark);
+            inputs[a.id].addEventListener('change', mark);
           }
-          return el('tr', {}, [el('td', {}, [document.createTextNode(a.name), ...(floor ? [document.createElement('br'), hint] : [])]), el('td', { class: 'mono', text: prev !== undefined ? Money.formatTWD(prev) : '—' }), el('td', {}, [inputs[a.id], ...(openingInputs[a.id] ? [document.createElement('br'), el('small', { text: '期初餘額（選填）' }), openingInputs[a.id]] : [])])]);
+          return el('tr', {}, [el('td', {}, [document.createTextNode(a.name), ...(floor ? [document.createElement('br'), hint] : [])]), prevCells[a.id], el('td', {}, [inputs[a.id], openingBoxes[a.id]])]);
         }))
       ])]),
       el('div', { class: 'field' }, [el('label', { text: '備註（可空白）' }), noteInput]),
-      el('button', { class: 'btn primary', text: '儲存核對', onclick: () => {
-        const balances = {};
-        for (const [id, input] of Object.entries(inputs)) if (input.value !== '') balances[id] = Money.toCents(Number(input.value));
-        if (!dateInput.value || !Object.keys(balances).length) { status.textContent = '請填日期和至少一個帳戶的餘額。'; return; }
-        const openings = {};
-        for (const [id, input] of Object.entries(openingInputs)) if (input.value !== '' && balances[id] !== undefined) openings[id] = Money.toCents(Number(input.value));
-        const same = ledger.snapshots.find(s => s.date === dateInput.value);
-        const next = { id: same?.id || createEntryId(), date: dateInput.value, balances, ...(Object.keys(openings).length ? { openings } : {}), note: noteInput.value.trim() };
+      saveBtn,
+      status
+    );
+    // 依日期帶入表單：使用者打過字的欄位保留，其餘換成該日期的紀錄（或之前最近一次的數字）
+    let formData = null, pendingOverwrite = null;
+    const fill = (input, value) => { if (!input.dataset.dirty) input.value = value; };
+    const loadForm = () => {
+      formData = Snapshots.formState(ledger.snapshots, dateInput.value);
+      pendingOverwrite = null; saveBtn.textContent = '儲存核對';
+      const yuan = (cents) => cents === undefined ? '' : Money.toYuan(cents);
+      for (const a of accounts) {
+        const prev = formData.previous?.balances?.[a.id];
+        prevCells[a.id].textContent = prev === undefined ? '—' : Money.formatTWD(prev);
+        fill(inputs[a.id], yuan(formData.balances[a.id]));
+        fill(openingInputs[a.id], yuan(formData.openings[a.id]));
+        openingBoxes[a.id].hidden = !formData.opens(a.id);
+        inputs[a.id].dispatchEvent(new Event('change'));
+      }
+      fill(noteInput, formData.note);
+      if (formData.existing) status.textContent = `${dateInput.value} 已有核對紀錄，下面是它原本的內容。`;
+      else if (status.textContent.includes('已有核對紀錄')) status.textContent = '';
+    };
+    function saveForm() {
+        const balances = {}, openings = {};
+        const cents = (input) => input.value === '' ? undefined : Money.toCents(Number(input.value));
+        for (const a of accounts) {
+          balances[a.id] = cents(inputs[a.id]);
+          if (!formData.opens(a.id)) continue;
+          openings[a.id] = cents(openingInputs[a.id]);
+          if (openings[a.id] !== undefined && balances[a.id] === undefined) { status.textContent = `${a.name} 填了期初餘額，也要填這次餘額。`; return; }
+        }
+        if (!dateInput.value || !Object.values(balances).some(v => v !== undefined)) { status.textContent = '請填日期和至少一個帳戶的餘額。'; return; }
+        const same = formData.existing;
+        const { next, changes } = Snapshots.buildRecord(same, { date: dateInput.value, balances, openings, note: noteInput.value }, createEntryId);
         const candidate = same ? ledger.snapshots.map(s => s === same ? next : s) : [...ledger.snapshots, next];
         const errors = Snapshots.validate(candidate);
         if (errors.length) { status.textContent = errors[0]; return; }
+        if (changes.length && pendingOverwrite !== JSON.stringify(next)) {
+          pendingOverwrite = JSON.stringify(next);
+          const show = (v) => v === undefined || v === '' ? '空白' : typeof v === 'number' ? Money.formatTWD(v) : v;
+          const label = (c) => c.field === 'note' ? '備註' : `${nameOf(c.id)}${c.field === 'openings' ? '期初' : ''}`;
+          status.textContent = `會覆蓋 ${next.date} 的紀錄：${changes.map(c => `${label(c)} ${show(c.from)} → ${show(c.to)}`).join('；')}。再按一次才儲存。`;
+          saveBtn.textContent = '確定覆蓋';
+          return;
+        }
         ledger.snapshots = candidate;
         // 核對改了：重算推算轉帳；被改掉的核對留下的刪除記錄也一併失效（id 含核對 id，同一次核對重填要重新推算）
         ledger.dismissedInferred = (ledger.dismissedInferred || []).filter(d => !d.startsWith(`inferred-${next.id}-`));
@@ -2506,9 +2542,11 @@ const App = (() => {
         snapshotMessage = `${same ? `已更新 ${next.date} 的核對。` : `已儲存 ${next.date} 的核對。`}${added ? `推算出 ${added} 筆沒記的帳戶轉帳，已自動記入帳本。` : ''}`;
         IO.markDirty();
         renderLedger();
-      } }),
-      status
-    );
+    }
+    for (const input of [...Object.values(inputs), ...Object.values(openingInputs), noteInput])
+      input.addEventListener('input', () => { input.dataset.dirty = '1'; pendingOverwrite = null; saveBtn.textContent = '儲存核對'; });
+    dateInput.addEventListener('change', loadForm);
+    loadForm();
 
     // 必須傳算好的固定項目（recurringSummary().items）：原始設定沒有換算後的金額，固定支出會被算成 0
     // 傳 ledger.entries 才會自動對帳（total.unrecordedCents：餘額變化與排程＋手記帳目的差額）
