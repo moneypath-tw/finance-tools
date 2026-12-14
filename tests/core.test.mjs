@@ -2956,3 +2956,38 @@ test('帳本收支加總只有一套：不漏沒指定帳戶的收入，預計�
   const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8') + fs.readFileSync(path.join(root, 'shared/planning.js'), 'utf8');
   assert.ok(!/groupSum|byAccount = Object\.fromEntries/.test(src), '加總只走 ledgerTotals，帳戶不得用名稱當鍵');
 });
+
+test('固定收支實際金額：平均與中位數換回每月金額，算出來的金額不回修', () => {
+  const P = api.Planning, M = api.Money;
+  const items = M.calcRecurringMonthly([
+    { id: 'net', type: 'expense', accountId: 'main', amountCents: 60000, dayOfMonth: 5, payCycleMonths: 2, payStartMonth: 1, feeCents: 1500 },
+    { id: 'loan', type: 'expense', accountId: 'main', amountCents: 500000, dayOfMonth: 5, systemManaged: 'mortgage' },
+    { id: 'pay', type: 'income', accountId: 'main', amountCents: 3000000, dayOfMonth: 5 },
+  ]).items;
+  const real = (flow, ym, cents, extra = {}) => ({ id: `recurring-${flow}-${ym}`, recurringFlowId: flow, date: `${ym}-20`, type: flow === 'pay' ? 'income' : 'expense', currency: 'TWD', rateToTWD: 1, amountCents: flow === 'pay' ? cents : -cents, status: 'realized', ...extra });
+  const entries = [
+    real('net', '2026-07', 121500), real('net', '2026-09', 131500),
+    // 1 月才付 11 月那期：期別看 id，不看付款日
+    real('net', '2026-11', 201500, { date: '2027-01-03' }),
+    real('net', '2027-01', 999900, { status: 'projected' }),
+    real('loan', '2026-11', 510000), real('pay', '2026-11', 3100000),
+  ];
+  const rows = Object.fromEntries(P.recurringActuals({ entries, items }).map(r => [r.item.id, r]));
+  assert.equal(rows.net.count, 3);
+  assert.equal(rows.net.latest.ym, '2026-11');
+  assert.equal(rows.net.avgCents, 151500);
+  assert.equal(rows.net.medianCents, 131500);
+  assert.equal(rows.net.currentCents, 121500);
+  // (151500 − 手續費 1500) ÷ 2 個月＝75000；中位數 (131500 − 1500) ÷ 2＝65000
+  assert.equal(rows.net.avgAmountCents, 75000);
+  assert.equal(rows.net.medianAmountCents, 65000);
+  assert.equal(rows.pay.avgAmountCents, 3100000);
+  assert.equal(rows.loan.avgAmountCents, null);
+  assert.equal(P.recurringActuals({ entries: [], items }).length, 0);
+  assert.equal(P.recurringActuals({ entries, items, limit: 1 }).find(r => r.item.id === 'net').avgCents, 201500);
+});
+test('app.js 接線：浮動收支可選固定項目期別，實際金額可回修固定項目', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(/固定項目期別/.test(src) && /periodInput\.addEventListener\('change'/.test(src), '期別欄位沒有接線');
+  assert.ok(/Planning\.recurringActuals/.test(src) && /flow\.amountCents = cents/.test(src), '實際金額沒有回修接線');
+});
