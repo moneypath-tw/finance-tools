@@ -471,13 +471,13 @@ const App = (() => {
   // 不用逐筆明細加總（只記特別花費的人，明細加總不是生活費）。核對不足時 source 為 null，不建議預算
   // 「付得起」的收入：有實收就用實收（savingsBasis.incomeCents＝最近幾期實收的保守值），否則才用計畫收入；兩者都 0 代表沒記，回 null
   const livingIncomeCents = (health) => { const c = health.savingsBasis?.incomeCents ?? health.incomeCents; return c > 0 ? c : null; };
-  const livingEstimate = (recurring, spendIds, payday, health = null) => {
+  const livingEstimate = (recurring, spendIds, health = null) => {
     const now = new Date();
     // 近 93 天同一筆固定收支記了兩次（排程帳目已確認＋另外手記）：帳戶餘額會少算，首頁提醒刪掉一筆
     const duplicates = Planning.fixedEntryMatch({ entries: ledger.entries, items: recurring.items, from: Money.ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 93)), to: Money.ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)) }).duplicates;
     // entries 讓推算扣掉浮動收支（接案入帳不會把花費算少、大筆偶發支出不會把花費算多）
     const periodList = reconcilePeriods(recurring);
-    const actual = Snapshots.livingActual(periodList, { payday, today: now });
+    const actual = Snapshots.livingActual(periodList);
     const roundUp = (cents) => Math.ceil(cents / 10000) * 10000;
     const md = (ymd) => ymd.slice(5).replace('-', '/');
     // 提示文字不顯示資料品質細節（近幾天、未納入、疑似未記收入）：存花習慣即時更新就好（使用者 2026-11-17）
@@ -1326,7 +1326,7 @@ const App = (() => {
     const debitChecks = savingsHealth.facts.noData ? [] : progress.transfers.checks;
     const actions = [...accountWarnings, ...verdict.fixes, ...flagged.filter(s => !s.status.transfer).map(s => s.status.action).filter(Boolean), ...goalRisks, ...habitsView.actions].slice(0, 3);
     // 生活費建議值（livingEstimate：只用帳戶核對推算，核對不足就不建議；不用逐筆明細加總），按下才寫入預算
-    const living = livingEstimate(recurring, spendAccounts.ids, savingsHealth.facts.cycle.payday, savingsHealth);
+    const living = livingEstimate(recurring, spendAccounts.ids, savingsHealth);
     // 各固定支出扣款帳戶的最低餘額（每月預存＋緩衝），與轉帳指示、分配表同一份 Planning.fixedReserve
     const floors = fixedFloorsNow(recurring);
     // 分配圖：一條依比例分段的長條（收入＝100%，含固定支出）＋每段一行「名稱・占比・金額」；只有生活費用強調色，不足用斜線
@@ -2558,7 +2558,7 @@ const App = (() => {
       const p = periods[0], t = p.total;
       const assets = Snapshots.assetSeries(ledger.snapshots);
       const recurring = recurringSummary();
-      const living = livingEstimate(recurring, livingSpendAccountIds(recurring).ids, currentPayCycle(new Date(), recurring).cycle.payday);
+      const living = livingEstimate(recurring, livingSpendAccountIds(recurring).ids);
       const essentialCents = recurring.items.some(f => f.type === 'expense') ? recurring.essentialExpenseCents : 0;
       if (living.source) box.append(el('p', { class: 'notice', text: `${living.text}；必要固定支出每月 ${Money.formatTWD(essentialCents)}。` }));
       if (assets.length >= 2) {
@@ -2586,14 +2586,14 @@ const App = (() => {
         el('div', { class: 'health-grid' }, [
           card('收入', Money.formatTWD(month.incomeCents), '固定出入帳＋手記收入'),
           card('支出', outflowText(month.spentCents), `固定 ${Money.formatTWD(month.fixedCents)}・其他 ${outflowText(month.otherCents)}`),
-          card('收支相抵', Money.formatTWD(month.netCents), month.netCents < 0 ? '支出大於收入' : '收入不小於支出')
+          card('收支相抵', Money.formatTWD(month.netCents), month.transferCents ? `另有轉帳 ${Money.formatTWD(month.transferCents)}` : (month.netCents < 0 ? '支出大於收入' : '收入不小於支出'))
         ]),
         el('p', { class: 'notice', text: `涵蓋 ${month.from} → ${month.to}` }),
         el('p', { class: 'notice', text: '跨月的期間算在結束月。最後核對日之後還沒算到。' }),
         el('h3', { text: `最近一期：${p.from} → ${p.to}（${p.days} 天）` }),
         el('div', { class: 'health-grid' }, [
           card('推算支出', outflowText(t.spentCents), per30Text),
-          card('期間收入', Money.formatTWD(t.incomeCents), `固定支出（計畫）${Money.formatTWD(t.fixedOutCents)}${t.floatingOutCents ? `・浮動支出 ${Money.formatTWD(t.floatingOutCents)}` : ''}・生活花費約 ${outflowText(t.livingCents)}`),
+          card('期間收入', Money.formatTWD(t.incomeCents), `固定支出 ${Money.formatTWD(t.fixedOutCents)}${t.floatingOutCents ? `・浮動支出 ${Money.formatTWD(t.floatingOutCents)}` : ''}・生活花費約 ${outflowText(t.livingCents)}`),
           card('計入帳戶餘額變動', Money.formatTWD(t.changeCents), t.transferCents ? `含和其他帳戶的轉帳 ${Money.formatTWD(t.transferCents)}` : '＝收入−支出')
         ]),
         foldNotes('recon-used-how', '「支出」怎麼算', [
@@ -2621,18 +2621,17 @@ const App = (() => {
         el('h3', { text: '各期比較' }),
         ...(() => {
           const periodSplit = Money.splitRecentMonths(periods, x => x.to, localToday(), 3);
-          // 每期一列：期間、細線（長度＝該期推算支出，相對本頁最大一期）、總資產變化；有少記才多一行提醒
-          const maxOutflow = Math.max(1, ...periods.map(x => Math.abs(x.total.spentCents || 0)));
+          // 每期一列：期間、細線與數字同為該期推算支出（相對本頁最大一期；多出不畫線）；有少記才多一行提醒
+          const maxOutflow = Math.max(1, ...periods.map(x => x.total.spentCents || 0));
           const periodLines = (list) => el('ul', { class: 'period-lines' }, list.map(x => {
-            const pt = assets.find(a => a.date === x.to) || {};
             const fill = el('span', { class: 'alloc-fill' });
-            fill.style.width = `${Math.max(1, Math.round(Math.abs(x.total.spentCents || 0) / maxOutflow * 100))}%`; // CSSOM, not a style attribute (CSP)
-            const change = pt.changeCents === null || pt.changeCents === undefined ? '—' : Money.formatTWD(pt.changeCents);
+            fill.style.width = `${Math.max(0, Math.round((x.total.spentCents || 0) / maxOutflow * 100))}%`; // CSSOM, not a style attribute (CSP)
+            const gap = Snapshots.gapText(x.total, Money.formatTWD);
             return el('li', {}, [
               el('span', { class: 'period-label', text: `${x.from.slice(5)}→${x.to.slice(5)}` }),
               el('span', { class: 'alloc-track', 'aria-hidden': 'true' }, [fill]),
-              el('span', { class: `alloc-amt mono${pt.changeCents < 0 ? ' neg' : ''}`, text: change }),
-              x.total.unrecordedCents ? el('small', { class: 'period-flag neg', text: `${x.total.unrecordedCents < 0 ? '支出' : '收入'}少記 ${Money.formatTWD(Math.abs(x.total.unrecordedCents))}` }) : null
+              el('span', { class: 'alloc-amt mono', text: outflowText(x.total.spentCents) }),
+              gap ? el('small', { class: 'period-flag neg', text: gap }) : null
             ]);
           }));
           const periodTable = (list) => el('div', { class: 'table-scroll' }, [el('table', {}, [
@@ -2646,7 +2645,7 @@ const App = (() => {
               el('td', { class: 'mono', text: x.total.floatingInCents || x.total.floatingOutCents ? `+${Money.formatTWD(x.total.floatingInCents)}／−${Money.formatTWD(x.total.floatingOutCents)}` : '—' }),
               el('td', { class: 'mono', text: outflowText(x.total.livingCents) }),
               el('td', { class: 'mono', text: per30(x.total.livingCents) === null ? '—' : outflowText(per30(x.total.livingCents)) }),
-              el('td', { class: `mono${x.total.unrecordedCents ? ' neg' : ''}`, text: !x.total.unrecordedCents ? '對得上' : `${x.total.unrecordedCents < 0 ? '支出' : '收入'}少記 ${Money.formatTWD(Math.abs(x.total.unrecordedCents))}` }),
+              el('td', { class: `mono${x.total.shortCents || x.total.overCents ? ' neg' : ''}`, text: Snapshots.gapText(x.total, Money.formatTWD) || '對得上' }),
               el('td', { class: `mono${pt.changeCents < 0 ? ' neg' : ''}`, text: pt.changeCents === null || pt.changeCents === undefined ? '—' : Money.formatTWD(pt.changeCents) }),
               el('td', { class: `mono${pt.changePer30Cents < 0 ? ' neg' : ''}`, text: pt.changePer30Cents === null || pt.changePer30Cents === undefined ? '—' : Money.formatTWD(pt.changePer30Cents) }),
               el('td', { class: pt.trend === 'down' ? 'neg' : '', text: { up: '進步', down: '退步', flat: '持平' }[pt.trend] || '—' }),
@@ -2687,8 +2686,13 @@ const App = (() => {
     }
     if (sorted.length) {
       const logSplit = Money.splitRecentMonths([...sorted].reverse(), s => s.date, localToday(), 3);
+      const series = Snapshots.assetSeries(sorted);
+      const totalText = (s) => {
+        const pt = series.find(a => a.id === s.id);
+        return `合計 ${Money.formatTWD(pt.totalCents)}${pt.carried.length ? `（${pt.carried.length} 個帳戶沿用上次）` : ''}`;
+      };
       const logRow = (s) => el('div', { class: 'toolbar' }, [
-          el('span', { text: `${s.date}　合計 ${Money.formatTWD(Object.values(s.balances).reduce((a, b) => a + b, 0))}${s.note ? `　${s.note}` : ''}` }),
+          el('span', { text: `${s.date}　${totalText(s)}${s.note ? `　${s.note}` : ''}` }),
           el('button', { class: 'btn small danger', text: pendingSnapshotDelete === s.id ? '確定刪除' : '刪除', onclick: () => {
             if (pendingSnapshotDelete !== s.id) { pendingSnapshotDelete = s.id; renderSnapshots(); return; }
             ledger.snapshots = ledger.snapshots.filter(x => x.id !== s.id);

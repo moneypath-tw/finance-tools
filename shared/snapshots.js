@@ -50,13 +50,17 @@ const Snapshots = (() => {
     };
     // 已確認入帳的排程帳目以「實際」為準：日期、帳戶、金額都可能被使用者改過，事後也可能停用或刪掉原固定項目，
     // 所以直接依帳目本身計入、不看排程事件；只有金額無法換算（缺匯率）或為 0 時才退回排程金額。
-    const actuals = [];
+    const actuals = [], moved = [];
     for (const e of entries || []) {
-      if (!e.recurringFlowId || e.status !== 'realized' || (e.type !== 'expense' && e.type !== 'income')) continue;
+      if (!e.recurringFlowId || e.status !== 'realized') continue;
+      // A confirmed saving is recorded as a transfer: its real amount and accounts replace the schedule
+      if (e.type === 'transfer') { const deltas = Money.entryDeltas(e); if (deltas.length) moved.push({ e, deltas }); continue; }
+      if (e.type !== 'expense' && e.type !== 'income') continue;
       const cents = Money.entryTWDCents(e);
       if (Number.isInteger(cents) && cents !== 0) actuals.push({ e, cents });
     }
-    const actualIds = new Set(actuals.map(x => x.e.id));
+    const actualIds = new Set([...actuals, ...moved].map(x => x.e.id));
+    for (const { e, deltas } of moved) if (e.date > from && e.date <= to) for (const [id, cents] of deltas) add(id, 'savingCents', cents);
     const dayAfter = Money.ymd(new Date(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10) + 1));
     for (const ev of Money.flowEvents(items, dayAfter, to)) {
       if (actualIds.has(ev.id)) continue;
@@ -114,7 +118,7 @@ const Snapshots = (() => {
 
   // 相鄰兩次核對之間的期間，最新的在前。期初＝這個帳戶上次已知的餘額；中間漏填過就從那天銜接（bridged，收支一併算到這期）。
   //   第一次出現的帳戶期初用 openings，沒填就整期不計入並提示，不當 0。
-  // 給 entries 時自動對帳：total.unrecordedCents＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
+  // 給 entries 時自動對帳：total.shortCents／overCents（少記的支出／收入，不互抵）＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
   //   只算兩次都有填的帳戶；手記的固定收支已由 Planning.fixedEntryMatch 配對排除，不重複扣。負數＝有花費沒記到
   //   另給 total.floatingInCents／floatingOutCents（浮動收支）；livingCents＝spentCents−固定支出−浮動支出
   const periods = (snapshots, flows, entries = null, scopeIds = null) => {
@@ -201,8 +205,14 @@ const Snapshots = (() => {
           extraTransfer.set(t.toAccountId, (extraTransfer.get(t.toAccountId) || 0) + t.cents);
         }
         // Total gap = what the recorded items still do not explain: inferred transfers and items with no account are explained
-        const gap = [...resid].reduce((s, [id, v]) => s + (all.has(id) ? snapNoise(v - (extraTransfer.get(id) || 0)) : 0), 0);
-        total.unrecordedCents = snapNoise(gap - unassignedIn + unassignedFixed + Money.sumLedger(noAccount).expenseCents);
+        const gaps = [...resid].filter(([id]) => all.has(id)).map(([id, v]) => snapNoise(v - (extraTransfer.get(id) || 0)));
+        // Accounts short of money and accounts with extra money are reported apart, never netted against each other.
+        // Items with no account explain their own side first; what they over-explain becomes a gap on the other side
+        const short = gaps.filter(v => v < 0).reduce((s, v) => s + v, 0) + unassignedFixed + Money.sumLedger(noAccount).expenseCents;
+        const over = gaps.filter(v => v > 0).reduce((s, v) => s + v, 0) - unassignedIn;
+        total.shortCents = snapNoise(Math.min(0, short) + Math.min(0, over));
+        total.overCents = snapNoise(Math.max(0, over) + Math.max(0, short));
+        total.unrecordedCents = total.shortCents + total.overCents;
         total.inferredTransfers = inferred;
         for (const t of inferred) issues.push({ code: 'inferredTransfer', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.cents });
         issues.push(...recorded);
@@ -292,46 +302,19 @@ const Snapshots = (() => {
     return errors;
   };
 
-  // 發薪週期對齊的「實際生活費」（docs/設計架構與計算邏輯.md 生活花費推估列）：兩次核對之間的殘差 livingCents 按天數線性分攤，
-  // 完整被核對涵蓋的週期標 measured，其餘沿用最近速率標 estimated。periodList 為 periods() 的輸出（新到舊）。
-  // 殘差為負（錢變多，多半漏記收入）的期間也併入合計：只丟負期、留正期會讓數字系統性偏高（倖存者偏差）。
-  // negatives 只列出供提示；合計為負就不估。
-  const livingActual = (periodList, { payday, today, minDays = MIN_PER30_DAYS, maxDays = 93 } = {}) => {
-    const empty = { ready: false, perCycle: [], per30Cents: null, basis: null, negatives: [] };
-    const negatives = (periodList || []).filter(p => p.days > 0 && p.total.livingCents < 0)
-      .map(p => ({ from: p.from, to: p.to, extraCents: -p.total.livingCents }));
-    const usable = (periodList || []).filter(p => p.days > 0);
-    let days = 0, cents = 0, used = [];
-    for (const p of usable) {
+  // Actual living cost per 30 days over the latest reconciled periods (periodList is periods() output, newest first).
+  // Periods with negative living cost stay in the sum: dropping them would bias the figure upward.
+  // No estimate when the sum is not positive or covers too few days.
+  const livingActual = (periodList, { minDays = MIN_PER30_DAYS, maxDays = 93 } = {}) => {
+    const used = [];
+    let days = 0, cents = 0;
+    for (const p of (periodList || []).filter(p => p.days > 0)) {
       if (days >= maxDays) break;
       days += p.days; cents += p.total.livingCents; used.push(p);
     }
-    if (days < minDays || cents <= 0) return { ...empty, negatives };
-    const pooled = cents / days;
-    // 太短的區段（隔兩天就核對）速率太抖，用合併速率；夠長才用自己的
-    const rateOf = (p) => Math.max(0, p.days >= minDays ? p.total.livingCents / p.days : pooled);
-    const latest = used[0];
-    const latestRate = rateOf(latest);
-    const dayStr = (d) => Money.ymd(d);
-    const addDays = (ymd, n) => new Date(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + n);
-    const earliest = used[used.length - 1].from;
-    const perCycle = [];
-    let cur = Planning.payCycle(addDays(earliest, 1), payday);
-    const last = Planning.payCycle(today, payday);
-    for (let guard = 0; guard < 40; guard++) {
-      let total = 0, measured = true;
-      for (let i = 0; i < cur.totalDays; i++) {
-        const day = dayStr(addDays(cur.start, i));
-        const seg = used.find(p => day > p.from && day <= p.to);
-        if (seg) total += rateOf(seg);
-        else { total += latestRate; measured = false; }
-      }
-      perCycle.push({ start: cur.start, next: cur.next, cents: Math.round(total), kind: measured ? 'measured' : 'estimated' });
-      if (cur.start === last.start) break;
-      cur = Planning.payCycle(addDays(cur.next, 0), payday);
-    }
-    // 每 30 天金額與各期比較的滾動平均同一個算法（rollingAverage），首頁與快照頁不會各算各的
-    return { ready: true, perCycle, per30Cents: rollingAverage(used, null).livingPer30Cents, basis: { from: earliest, to: latest.to, days }, negatives };
+    if (days < minDays || cents <= 0) return { ready: false, per30Cents: null };
+    // Same calculation as the rolling average on the comparison page
+    return { ready: true, per30Cents: rollingAverage(used, null).livingPer30Cents };
   };
   // 各期比較的滾動平均：核對日不固定，所以按天數加權換成每 30 天，而不是把各期的數字直接平均。
   //   periodList＝periods() 輸出（新到舊）；windowN＝最近幾期（null＝全部累計）。回傳最近 windowN 期的平均每 30 天，與涵蓋的起訖日、期數。
@@ -345,8 +328,14 @@ const Snapshots = (() => {
     const sum = (pick) => used.reduce((s, p) => s + pick(p.total), 0);
     const spentCents = sum(spentOf), fixedCents = sum(t => t.fixedOutCents || 0), incomeCents = sum(t => t.incomeCents || 0);
     return { ym, periods: used.length, from: used[used.length - 1].from, to: used[0].to,
-      incomeCents, spentCents, fixedCents, otherCents: spentCents - fixedCents, netCents: incomeCents - spentCents };
+      incomeCents, spentCents, fixedCents, otherCents: spentCents - fixedCents, netCents: incomeCents - spentCents,
+      transferCents: sum(t => t.transferCents || 0) };
   };
+  // The one wording of a period's gap; empty when everything is explained
+  const gapText = (total, format) => [
+    total.shortCents ? `支出少記 ${format(-total.shortCents)}` : null,
+    total.overCents ? `收入少記 ${format(total.overCents)}` : null
+  ].filter(Boolean).join('・');
   const rollingAverage = (periodList, windowN, assets = []) => {
     const used = (periodList || []).filter(p => p.days > 0).slice(0, windowN || undefined);
     if (!used.length) return null;
@@ -361,8 +350,8 @@ const Snapshots = (() => {
       spentCents, fixedCents, livingCents, floatingCents, assetChangeCents,
       outflowPer30Cents: per30(spentCents), fixedPer30Cents: per30(fixedCents), livingPer30Cents: per30(livingCents),
       floatingPer30Cents: per30(floatingCents),
-      // 各期「少記」正負不互相抵銷（A 期少記支出、B 期少記收入不是對得上），所以逐期取絕對值再加
-      unrecordedCents: sum(p => Math.abs(p.total.unrecordedCents || 0)),
+      // Gaps never net against each other, neither between accounts nor between periods
+      unrecordedCents: sum(p => (p.total.overCents || 0) - (p.total.shortCents || 0)),
       assetChangePer30Cents: assetChangeCents === null ? null : per30(assetChangeCents) };
   };
   // 總資產曲線：每次核對的帳戶合計（漏填的帳戶沿用上次數字）、與上次相比的變化，以及每 30 天換算的變化與前一期比進步或退步
@@ -372,7 +361,9 @@ const Snapshots = (() => {
     return [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date)).map((s) => {
       Object.entries(s.balances || {}).forEach(([id, v]) => { if (Number.isInteger(v)) known[id] = v; });
       const totalCents = Object.values(known).reduce((x, y) => x + y, 0);
-      const point = { date: s.date, totalCents, changeCents: null, changePer30Cents: null, trend: null };
+      // carried: accounts not filled this time, counted at their last known balance
+      const carried = Object.keys(known).filter(id => !Number.isInteger(s.balances?.[id]));
+      const point = { id: s.id, date: s.date, totalCents, carried, changeCents: null, changePer30Cents: null, trend: null };
       if (prev) {
         const days = Math.round((dateValue(s.date) - dateValue(prev.date)) / DAY);
         point.changeCents = totalCents - prev.totalCents;
@@ -461,5 +452,5 @@ const Snapshots = (() => {
     return { next, changes };
   };
 
-  return { formState, buildRecord, occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue, per30Of, MIN_PER30_DAYS };
+  return { formState, buildRecord, occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, gapText, monthSummary, assetSeries, explainIssue, per30Of, MIN_PER30_DAYS };
 })();

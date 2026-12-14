@@ -1608,28 +1608,14 @@ test('核對：固定支出用算好的固定項目與同一份排程（季繳�
   assert.ok(!/Snapshots\.periods\([^)]*config\.recurringCashFlows/.test(src), 'Snapshots.periods 必須收 recurringSummary().items');
 });
 
-test('核對：實際生活費按天數分攤到發薪週期，完整涵蓋＝實測、其餘＝推估', () => {
+test('核對：實際生活費每 30 天按天數換算；天數不足或合計非正數不估，負的期間照樣併入', () => {
   const p = (from, to, days, living) => ({ from, to, days, total: { livingCents: living, fixedOutCents: 0 } });
-  const r = Snap.livingActual([p('2026-01-01', '2026-03-01', 59, 5900000)], { payday: 1, today: new Date(2026, 2, 10) });
-  assert.equal(r.ready, true);
-  assert.equal(r.per30Cents, 3000000);
-  const feb = r.perCycle.find(c => c.start === '2026-02-01');
-  assert.deepEqual([feb.cents, feb.kind], [2800000, 'measured']);
-  const mar = r.perCycle.find(c => c.start === '2026-03-01');
-  assert.deepEqual([mar.cents, mar.kind], [3100000, 'estimated']);
-  assert.equal(r.perCycle[0].kind, 'estimated'); // 1/1 是核對當天，不在涵蓋範圍內
-});
-
-test('核對：實際生活費——天數不足或只有一次核對不估，餘額變多的期間併入合計並列出', () => {
-  const p = (from, to, days, living) => ({ from, to, days, total: { livingCents: living, fixedOutCents: 0 } });
-  const opt = { payday: 1, today: new Date(2026, 2, 10) };
-  assert.equal(Snap.livingActual([], opt).ready, false);
-  assert.equal(Snap.livingActual([p('2026-03-01', '2026-03-08', 7, 700000)], opt).ready, false);
-  const r = Snap.livingActual([p('2026-02-01', '2026-03-01', 28, 2800000), p('2026-01-01', '2026-02-01', 31, -500000)], opt);
-  assert.equal(r.ready, true);
-  assert.equal(JSON.stringify(r.negatives), JSON.stringify([{ from: '2026-01-01', to: '2026-02-01', extraCents: 500000 }]));
+  assert.equal(Snap.livingActual([p('2026-01-01', '2026-03-01', 59, 5900000)]).per30Cents, 3000000);
+  assert.equal(Snap.livingActual([]).ready, false);
+  assert.equal(Snap.livingActual([p('2026-03-01', '2026-03-08', 7, 700000)]).ready, false);
+  const r = Snap.livingActual([p('2026-02-01', '2026-03-01', 28, 2800000), p('2026-01-01', '2026-02-01', 31, -500000)]);
   assert.equal(r.per30Cents, Math.round((2800000 - 500000) / 59 * 30));
-  assert.equal(Snap.livingActual([p('2026-01-01', '2026-02-01', 31, -500000), p('2026-02-01', '2026-03-01', 28, 100000)], opt).ready, false);
+  assert.equal(Snap.livingActual([p('2026-01-01', '2026-02-01', 31, -500000), p('2026-02-01', '2026-03-01', 28, 100000)]).ready, false);
 });
 
 test('實際生活費只有一個來源：app 讀 Snapshots.livingActual，不再用逐筆明細或「最低生活費」', () => {
@@ -2220,7 +2206,7 @@ test('各期比較滾動平均按天數加權換成每30天，支出＝固定支
   assert.equal(a.assetChangePer30Cents, -30000);
   assert.equal(Snap.rollingAverage(list, 1).days, 20, '窗口只取最近一期');
   // 支出＝固定＋浮動＋生活（三項加得起來）；各期少記正負不互相抵銷
-  const q = (to, days, unrec) => ({ from: '2026-01-01', to, days, total: { spentCents: 30000, fixedOutCents: 10000, floatingOutCents: 5000, livingCents: 15000, unrecordedCents: unrec } });
+  const q = (to, days, unrec) => ({ from: '2026-01-01', to, days, total: { spentCents: 30000, fixedOutCents: 10000, floatingOutCents: 5000, livingCents: 15000, shortCents: Math.min(0, unrec), overCents: Math.max(0, unrec) } });
   const b = Snap.rollingAverage([q('2026-02-10', 15, 500), q('2026-01-26', 15, -500)], 2);
   assert.equal(b.fixedPer30Cents + b.livingPer30Cents + b.floatingPer30Cents, b.outflowPer30Cents);
   assert.equal(b.unrecordedCents, 1000, '+500 與 −500 不可抵成 0');
@@ -2355,7 +2341,7 @@ test('生活費建議值只有 Planning.livingGuide 一個來源，首頁經 liv
   const app = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
   assert.match(app, /Planning\.livingGuide\(/);
   assert.equal((app.match(/Planning\.livingGuide\(/g) || []).length, 1);
-  assert.match(app, /savingsHealth\.facts\.cycle\.payday, savingsHealth\)/);
+  assert.match(app, /livingEstimate\(recurring, spendAccounts\.ids, savingsHealth\)/);
 });
 
 test('比例線只有 meterRows 一個建構處，首頁用它取代整句文字', () => {
@@ -3203,4 +3189,38 @@ test('對帳差額：沒指定帳戶的固定支出、手記收支，與推算�
   const p = Snap.periods(moved, [], [], new Set(['x']));
   assert.equal(p[0].total.unrecordedCents, 0, '轉到不計入帳戶的推算轉帳');
   assert.equal(Snap.rollingAverage(p, null).unrecordedCents, 0);
+});
+
+test('對帳差額：一邊少記、一邊多出分開列，不互相抵銷', () => {
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { x: 1000000, y: 0, z: 0 } }, { id: 'b', date: '2026-02-01', balances: { x: 700000, y: 100000, z: 0 } }];
+  const [p] = Snap.periods(snaps, [], []);
+  assert.equal(p.total.unrecordedCents, p.total.shortCents + p.total.overCents);
+  const paired = { ...p.total, shortCents: -50000, overCents: 30000 };
+  assert.equal(Snap.gapText(paired, String), '支出少記 50000・收入少記 30000');
+  assert.equal(Snap.gapText({ shortCents: 0, overCents: 0 }, String), '');
+  const manual = { id: 'm', date: '2026-01-10', type: 'expense', account: 'z', amountCents: -40000, currency: 'TWD', rateToTWD: 1, status: 'posted' };
+  const [q] = Snap.periods([snaps[0], { ...snaps[1], balances: { x: 950000, y: 0, z: 0 } }], [], [manual]);
+  assert.deepEqual([q.total.shortCents, q.total.overCents], [-50000, 40000]);
+});
+
+test('固定儲蓄：確認時改過的轉帳金額要採用，不用排程金額', () => {
+  const flows = [{ id: 's', type: 'saving', grossCents: 500000, dayOfMonth: 5, fromAccountId: 'x', accountId: 'y' }];
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { x: 1000000, y: 0 } }, { id: 'b', date: '2026-02-01', balances: { x: 700000, y: 300000 } }];
+  const actual = { id: 'recurring-s-2026-01', recurringFlowId: 's', date: '2026-01-05', type: 'transfer', account: 'x', fromAccount: 'x', toAccount: 'y', currency: 'TWD', rateToTWD: 1, amountCents: 300000, status: 'realized' };
+  const [p] = Snap.periods(snaps, flows, [actual]);
+  assert.equal(p.total.unrecordedCents, 0);
+  assert.deepEqual(plain(p.accounts.map(a => a.spentCents)), [0, 0]);
+});
+
+test('月總收支列出轉帳：餘額變動＝收入－支出＋轉帳', () => {
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { x: 1000000, y: 0 } }, { id: 'b', date: '2026-02-01', balances: { x: 600000, y: 300000 } }];
+  const list = Snap.periods(snaps, [], [], new Set(['x']));
+  const m = Snap.monthSummary(list, '2026-02');
+  assert.equal(list[0].total.changeCents, m.incomeCents - m.spentCents + m.transferCents);
+  assert.equal(m.transferCents, list[0].total.transferCents);
+});
+
+test('總資產：沿用上次餘額的帳戶要標出來', () => {
+  const series = Snap.assetSeries([{ id: 'a', date: '2026-01-01', balances: { x: 100, y: 200 } }, { id: 'b', date: '2026-02-01', balances: { x: 300 } }]);
+  assert.deepEqual(plain(series.map(s => [s.id, s.totalCents, s.carried])), [['a', 300, []], ['b', 500, ['y']]]);
 });
