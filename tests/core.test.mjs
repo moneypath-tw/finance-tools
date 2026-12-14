@@ -850,8 +850,6 @@ test('舊存檔補堡壘規劃新欄位：只補預設、數字不變、再跑�
   V.normalizeWorkspace(ws, api.DEFAULT_CONFIG);
   const byId = Object.fromEntries(ws.config.recurringCashFlows.map(f => [f.id, f]));
   assert.deepEqual([byId.loan.debt, byId.rent.debt, 'debt' in byId.pay], [true, false, false]);
-  assert.equal(ws.ledger.entries.find(e => e.id === 'f2').oneOff, false);
-  assert.equal('oneOff' in ws.ledger.entries.find(e => e.id === 'f1'), false, '浮動收入不需要一次性旗標');
   assert.deepEqual([ws.config.savingMode, ws.config.savingModeNoticePending, plain(ws.config.stressCases)], ['derived', true, {}]);
   // 空工作區：不顯示差異提示（沒有舊算法的數字可比）
   const blank = { config: structuredClone(api.DEFAULT_CONFIG), ledger: { schemaVersion: 2, entries: [] } };
@@ -2607,6 +2605,8 @@ test('app.js 接線：兩個緊急預備金帳戶傳進分配與存款分佈，�
   assert.ok(/Planning\.moneyMap\([\s\S]{0,600}emergencyExtraAccountId/.test(src), 'moneyMap 沒帶第二個緊急預備金帳戶');
   assert.ok(/Planning\.allocateMonthly\([\s\S]{0,900}emergencyMainRoomCents/.test(src), 'allocateMonthly 沒帶主帳戶剩餘空間');
   assert.ok(/對應固定項目/.test(src) && /recurringFlowId:\s*linked\.flowId/.test(src), '浮動表單沒有對應固定項目的接線');
+  assert.ok(!/periodField\.style\.display/.test(src), '期別與對應固定項目不得整組隱藏');
+  assert.ok(!/floating-oneoff/.test(src), '一次性大額勾選已移除');
 });
 
 test('預設設定有第二個緊急預備金帳戶與主帳戶上限欄位', () => {
@@ -2754,7 +2754,7 @@ test('活存利率：驗證擋超出範圍，沒填不算錯；首頁接 Plannin
   assert.ok(/rateAdviceView\(savingsHealth\.depositAdvice\)/.test(src));
 });
 
-test('不規則提撥：滿 3 個月才算；年化均攤、排除一次性／收入／預估；目標＝任意 90 天最大支出', () => {
+test('不規則提撥：滿 3 個月才算；年化均攤、排除收入／預估；目標＝任意 90 天最大支出', () => {
   const P = api.Planning;
   const e = (date, cents, extra = {}) => ({ date, type: 'expense', floating: true, nature: 'medical', amountCents: cents, ...extra });
   const today = '2026-12-12';
@@ -2764,7 +2764,6 @@ test('不規則提撥：滿 3 個月才算；年化均攤、排除一次性／�
   // 滿 6 個月：總額 600000 / 6 個月 × 12 = 年化 1200000 → 月 100000
   const entries = [
     e('2026-06-12', 100000), e('2026-07-01', 200000), e('2026-11-30', 300000),
-    e('2026-08-01', 999999, { oneOff: true }),
     e('2026-09-01', 999999, { type: 'income' }),
     e('2026-10-01', 999999, { status: 'projected' }),
     e('2026-06-12', 500, { floating: false })
@@ -2776,6 +2775,8 @@ test('不規則提撥：滿 3 個月才算；年化均攤、排除一次性／�
   assert.ok(Number.isInteger(r.monthlyCents) && Number.isInteger(r.targetCents));
   // 7/1 的 200000 與 6/12 的 100000 相距 19 天、同一窗 → 目標至少 300000；11/30 另一窗 300000
   assert.equal(r.targetCents, 300000);
+  // 「一次性」勾選已移除：舊帳目殘留的旗標不再有作用（畫面看不到也改不了的旗標不得影響數字）
+  assert.deepEqual(plain(P.irregularProvision({ entries: entries.map(x => ({ ...x, oneOff: true })), today })), plain(r));
 });
 
 test('堡壘檢查：cashRunway 見底月、survival 月數、stressTest 失業＋醫療衝擊', () => {

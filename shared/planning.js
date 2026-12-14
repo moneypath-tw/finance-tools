@@ -261,7 +261,7 @@ const Planning = (() => {
       return { ...i, paceCents: pace, months, doneMonth, late: !!(i.targetMonth && (doneMonth === null || doneMonth > i.targetMonth)) };
     });
   };
-  // 不定期支出提撥（個人版預期損失提列）：浮動支出（非一次性）的年化額 ÷ 12 ＝ 每月該提的錢；目標存量＝任一連續 90 天的最大合計。
+  // 不定期支出提撥（個人版預期損失提列）：浮動支出的年化額 ÷ 12 ＝ 每月該提的錢；目標存量＝任一連續 90 天的最大合計。
   //   today＝'YYYY-MM-DD'；觀察月數＝min(windowMonths, 今天距最早一筆帳目的整月數)，不足 3 個月 ready:false（資料太少不外推）。
   //   浮動收入不抵減（不確定收入不算資本）。全部整數分。
   const irregularProvision = ({ entries, today, windowMonths = 12, minMonths = 3, spikeDays = 90 }) => {
@@ -273,7 +273,7 @@ const Planning = (() => {
     if (months < minMonths) return { ready: false, months, rows: [], monthlyCents: 0, targetCents: 0 };
     const [ty, tm, td] = today.split('-').map(Number);
     const from = new Date(Date.UTC(ty, tm - 1 - windowMonths, td)).toISOString().slice(0, 10);
-    const used = live.filter(e => e.floating && e.type === 'expense' && !e.oneOff && e.date >= from)
+    const used = live.filter(e => e.floating && e.type === 'expense' && e.date >= from)
       .map(e => ({ nature: e.nature, day: dayNo(e.date), cents: Math.abs(Money.entryTWDCents(e) ?? 0) })).sort((a, b) => a.day - b.day);
     const totals = new Map();
     for (const u of used) totals.set(u.nature, (totals.get(u.nature) || 0) + u.cents);
