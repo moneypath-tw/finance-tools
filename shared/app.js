@@ -659,11 +659,7 @@ const App = (() => {
     const wageFlow = recurring.items.find(f => f.type === 'income' && f.active !== false && f.netCents > 0);
     const hourlyNetCents = wageFlow ? Math.round(wageFlow.netCents / (Number(wageFlow.income?.monthlyWorkHours) > 0 ? Number(wageFlow.income.monthlyWorkHours) : PLANNING_RULES.defaultMonthlyWorkHours)) : 0;
     const surplusCents = facts.noData ? 0 : Planning.surplusOf(allocation);
-    const since12 = Money.ymd(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()));
-    const floating12Cents = ledger.entries.reduce((s, e) => {
-      if (e.type !== 'income' || e.recurringFlowId || e.status === 'projected' || !e.date || e.date < since12) return s;
-      return s + Math.max(0, Money.entryTWDCents(e) || 0);
-    }, 0);
+    const floating12Cents = Planning.nonFixedIncomeCents({ entries: ledger.entries, items: recurring.items, ...lastYearRange(Money.ymd(now)) });
     const mix = Planning.incomeMix({ fixedIncomes: recurring.items.filter(f => f.type === 'income' && f.active !== false).map(f => ({ label: f.name || f.kind, monthlyCents: Math.max(0, f.netCents || 0) })), floating12Cents });
     return {
       ...assessed, moneyMap, survival, stress, debt, mix, surplusCents, hourlyNetCents, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, savingsBasis, realistic, backtest, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
@@ -1707,7 +1703,7 @@ const App = (() => {
       flowSel.innerHTML = '';
       flowSel.append(el('option', { value: '', text: '不對應（一般帳目）' }));
       for (const ev of linkableFlowEvents(t)) flowSel.append(el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }));
-      flowField.style.display = flowSel.options.length > 1 ? '' : 'none';
+      flowField.style.display = t === 'expense' || t === 'income' ? '' : 'none';
     };
     flowSel.addEventListener('change', () => {
       const ev = linkableFlowEvents(typeSel.value).find(x => x.id === flowSel.value);
@@ -2431,6 +2427,11 @@ const App = (() => {
   let snapshotMessage = '';
   let summaryMonth = null; // 月收支顯示哪個月；null＝最新一期的月份
   const localToday = () => Money.ymd(new Date());
+  // 「近一年」[from, to)：含今天、不含去年同一天與未來；浮動收支合計與收入結構共用
+  function lastYearRange(today) {
+    const [y, m, d] = today.split('-').map(Number);
+    return { from: Money.ymd(new Date(y - 1, m - 1, d + 1)), to: Money.ymd(new Date(y, m - 1, d + 1)) };
+  }
   const renderSnapshots = () => {
     const box = $('#ledger-view');
     if (!box) return;
@@ -2702,10 +2703,11 @@ const App = (() => {
         flowList.append(el('label', { class: 'flow-pick' }, [box, document.createTextNode(` ${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）`)]));
       }
       amountInput.disabled = picked.size > 1;
-      // 這個類型完全沒有固定項目時，期別與對應清單都不顯示
-      const hasItems = recurringSummary().items.some(item => item.type === typeSel.value);
-      periodField.style.display = flowField.style.display = hasItems ? '' : 'none';
-      if (!evs.length) flowList.append(el('p', { class: 'notice', text: '這一期沒有可對應的固定項目（沒有排程，或已經記過實際金額）。' }));
+      // 期別與對應清單一律顯示（整組隱藏會讓人以為功能不見了）；沒得選時說明原因
+      if (!evs.length) {
+        const hasItems = recurringSummary().items.some(item => item.type === typeSel.value);
+        flowList.append(el('p', { class: 'notice', text: hasItems ? '這一期沒有可對應的固定項目（沒有排程，或已經記過實際金額）。' : `沒有${typeSel.value === 'income' ? '收入' : '支出'}類固定項目，請到個人設定新增。` }));
+      }
     };
     periodInput.addEventListener('change', () => { picked.clear(); fillFlows(); });
     dateInput.addEventListener('change', () => { periodInput.value = dateInput.value.slice(0, 7); fillFlows(); });
@@ -2714,8 +2716,6 @@ const App = (() => {
     fillFlows();
     const noteInput = el('input', { type: 'text', placeholder: '備註（例如案名、買了什麼）', 'aria-label': '備註' });
     const status = el('p', { class: 'notice', role: 'status' });
-    // 一次性大額（搬家、買車）不代表常態：不列入「不規則支出提撥」的年化均攤
-    const oneOffInput = el('input', { type: 'checkbox', id: 'floating-oneoff' });
     // 編輯已送出的紀錄：帶回表單、存回同一筆（同 id），不是刪掉重記；被刪掉的帳目自動退回新增模式
     const editing = editingFloatingId ? ledger.entries.find(e => e.id === editingFloatingId && e.floating) : null;
     if (!editing) editingFloatingId = null;
@@ -2729,7 +2729,6 @@ const App = (() => {
       amountInput.value = String(Math.abs(editing.amountCents) / 100);
       accSel.value = editing.account;
       noteInput.value = editing.note || '';
-      oneOffInput.checked = editing.oneOff === true;
       // Old entries are edited with the same current fields as new ones, including the recurring-flow link
       fillFlows();
       status.textContent = `正在編輯 ${editing.date} 這筆，改完按「儲存修改」。`;
@@ -2772,7 +2771,7 @@ const App = (() => {
       if (editing) {
         Object.assign(editing, { type, nature: natureSel.value, date: dateInput.value, account: accSel.value,
           amountCents: Money.toCents(type === 'expense' ? -yuan : yuan), essential: type === 'expense' ? false : null,
-          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim(), oneOff: type === 'expense' && oneOffInput.checked });
+          reimbursable: type === 'expense' ? false : null, note: noteInput.value.trim() });
         finish();
         return;
       }
@@ -2781,13 +2780,12 @@ const App = (() => {
         category: null, account: accSel.value, currency: 'TWD', rateToTWD: 1,
         amountCents: Money.toCents(type === 'expense' ? -yuan : yuan),
         incomeSource: null, essential: type === 'expense' ? false : null, reimbursable: type === 'expense' ? false : null,
-        status: 'realized', note: noteInput.value.trim(), oneOff: type === 'expense' && oneOffInput.checked
+        status: 'realized', note: noteInput.value.trim()
       });
       finish();
     };
     const today = localToday(), monthStart = `${today.slice(0, 7)}-01`;
-    const yearAgo = Money.ymd(new Date(+today.slice(0, 4) - 1, +today.slice(5, 7) - 1, +today.slice(8, 10) + 1));
-    const tomorrow = Money.ymd(new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + 1));
+    const { from: yearAgo, to: tomorrow } = lastYearRange(today);
     const month = Planning.floatingSummary(ledger.entries, monthStart, tomorrow);
     const year = Planning.floatingSummary(ledger.entries, yearAgo, tomorrow);
     const signed = (type, cents) => `${type === 'income' ? '+' : '−'}${Money.formatTWD(cents)}`;
@@ -2832,7 +2830,6 @@ const App = (() => {
         el('div', { class: 'field' }, [el('label', { text: '金額' }), amountInput]),
         el('div', { class: 'field' }, [el('label', { text: '綁定帳戶' }), accSel]),
         el('div', { class: 'field wide' }, [el('label', { text: '備註' }), noteInput]),
-        el('div', { class: 'field wide' }, [el('label', { for: 'floating-oneoff' }, [oneOffInput, document.createTextNode(' 一次性大額，不列入不規則支出提撥（僅支出）')])]),
         el('button', { class: 'btn primary', text: editing ? '儲存修改' : '新增浮動收支', onclick: add }),
         editing ? el('button', { type: 'button', class: 'btn', text: '取消編輯', onclick: cancelEdit }) : null
       ]),

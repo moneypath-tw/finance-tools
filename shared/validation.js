@@ -463,8 +463,6 @@ const Validation = (() => {
       if (e.currency === 'TWD' && e.rateToTWD === undefined) { e.rateToTWD = 1; changed++; }
       if (e.status === undefined && e.type !== 'wishlist') { e.status = 'realized'; changed++; }
       if (e.note === undefined) { e.note = ''; changed++; }
-      // 浮動支出的「一次性，不列入提撥」旗標，舊帳目都算經常性
-      if (e.floating && e.type === 'expense' && typeof e.oneOff !== 'boolean') { e.oneOff = false; changed++; }
     }
     return changed;
   };
