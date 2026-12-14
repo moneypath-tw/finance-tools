@@ -2169,10 +2169,10 @@ test('各期比較滾動平均按天數加權換成每30天，支出＝固定支
   assert.equal(a.fixedPer30Cents + a.livingPer30Cents, a.outflowPer30Cents);
   assert.equal(a.assetChangePer30Cents, -30000);
   assert.equal(Snap.rollingAverage(list, 1).days, 20, '窗口只取最近一期');
-  // 生活花費另扣浮動收支等調整時，用掉＝固定＋生活＋調整；各期少記正負不互相抵銷
-  const q = (to, days, unrec) => ({ from: '2026-01-01', to, days, total: { outflowCents: 30000, fixedOutCents: 10000, livingCents: 15000, unrecordedCents: unrec } });
+  // 支出＝固定＋浮動＋生活（三項加得起來）；各期少記正負不互相抵銷
+  const q = (to, days, unrec) => ({ from: '2026-01-01', to, days, total: { spentCents: 30000, fixedOutCents: 10000, floatingOutCents: 5000, livingCents: 15000, unrecordedCents: unrec } });
   const b = Snap.rollingAverage([q('2026-02-10', 15, 500), q('2026-01-26', 15, -500)], 2);
-  assert.equal(b.fixedPer30Cents + b.livingPer30Cents + b.adjustPer30Cents, b.outflowPer30Cents);
+  assert.equal(b.fixedPer30Cents + b.livingPer30Cents + b.floatingPer30Cents, b.outflowPer30Cents);
   assert.equal(b.unrecordedCents, 1000, '+500 與 −500 不可抵成 0');
   assert.equal(Snap.rollingAverage([], 3), null);
 });
@@ -2218,8 +2218,8 @@ test('單一權威審核：首頁存款分佈只讀 Planning.moneyMap，生活�
   assert.equal((src.match(/livingCents\s*=\s*[^;]*outflowCents/g) || []).length, 0, '生活費殘差公式只能在 snapshots.js');
   assert.equal((src.match(/Snapshots\.periods\(/g) || []).length, 1, '核對各期只經 reconcilePeriods 一處呼叫（帶生活花費帳戶範圍）');
   const snap = fs.readFileSync(path.join(root, 'shared/snapshots.js'), 'utf8');
-  assert.ok(/total\.livingCents = counted\.reduce\(\(s, x\) => s \+ x\.outflowCents - x\.fixedOutCents/.test(snap), '殘差公式：生活費＝總流出－固定支出');
-  assert.ok(/livingCents \+= floatingInCents - floatingOutCents/.test(snap), '殘差公式：再加浮動收入、減浮動支出（另加一般手記收入、扣資金移動）');
+  assert.ok(/total\.livingCents = total\.spentCents - total\.fixedOutCents - floatingOutCents;/.test(snap), '生活費＝支出－固定－浮動');
+  assert.equal((snap.match(/total\.livingCents\s*[-+]?=/g) || []).length, 1, '生活費只有一條公式，不在別處加減修正');
   assert.ok(!/usable = [^;]*livingCents >= 0/.test(snap), '不可只留正期（倖存者偏差）');
 });
 
@@ -2315,7 +2315,7 @@ test('crossChecks：同一件事的兩種算法相等才算對得上，漂移會
     moneyMap: { rows, totals: { fixedCents: 200000, livingCents: 300000, emergencyCents: 300000, goalCents: 100000, freeCents: 100000, lockedCents: 300000, debtCents: 50000 } },
     monthlyFlexCents: 100000, incomeCents: 1000000, fixedExpenseCents: 300000, expenses: { livingCents: 300000 }
   };
-  const period = { total: { livingCents: 40000, outflowCents: 150000, fixedOutCents: 100000, floatingOutCents: 20000, floatingInCents: 10000 } };
+  const period = { total: { livingCents: 40000, spentCents: 160000, fixedOutCents: 100000, floatingOutCents: 20000 } };
   const run = (h, periods = [period]) => api.Planning.crossChecks({ health: h, periods });
   assert.ok(run(health).every(c => c.ok), JSON.stringify(run(health)));
   assert.equal(run(health).length, 5);
@@ -2956,6 +2956,30 @@ test('核對月收支：手記收入算進收入與支出，收入−支出＋�
   const m = Snap.monthSummary(list, '2026-12');
   assert.deepEqual([m.incomeCents, m.spentCents, m.netCents, m.from, m.to], [500000, 350000, 150000, '2026-12-01', '2026-12-14']);
   assert.equal(Snap.monthSummary(list, '2026-11'), null);
+});
+
+test('核對恆等式：支出＝固定＋浮動＋生活、餘額變化＝收入－支出＋轉帳，全部用同一個帳戶範圍', () => {
+  const row = (id, type, cents, extra = {}) => ({ id, date: '2026-10-12', type, account: 'main', currency: 'TWD', rateToTWD: 1, amountCents: cents, status: 'realized', ...extra });
+  const flows = [{ id: 'rent', type: 'expense', accountId: 'main', grossCents: 800000, dayOfMonth: 5 }, { id: 'ins', type: 'expense', accountId: 'inv', grossCents: 100000, dayOfMonth: 6 }];
+  const snaps = [{ id: 'a', date: '2026-10-01', balances: { main: 3000000, inv: 5000000 } }, { id: 'b', date: '2026-10-31', balances: { main: 2500000, inv: 5900000 } }];
+  const entries = [row('s', 'income', 1000000), row('f', 'expense', -200000, { floating: true }), row('n', 'expense', -30000, { floating: true, account: null }),
+    row('t', 'transfer', 300000, { account: 'main', fromAccount: 'main', toAccount: 'inv', floating: true })];
+  for (const scope of [new Set(['main']), new Set(['inv']), new Set(['main', 'inv']), null]) {
+    const { total: t, accounts } = Snap.periods(snaps, flows, entries, scope)[0];
+    assert.equal(t.spentCents, t.fixedOutCents + t.floatingOutCents + t.livingCents, '支出＝固定＋浮動＋生活');
+    assert.equal(t.changeCents, t.incomeCents - t.spentCents + t.transferCents, '餘額變化＝收入－支出＋轉帳');
+    const inScope = accounts.filter(x => !scope || scope.has(x.id));
+    for (const key of ['startCents', 'endCents', 'changeCents', 'transferCents']) assert.equal(t[key], inScope.reduce((s, x) => s + x[key], 0), key);
+  }
+  const main = Snap.periods(snaps, flows, entries, new Set(['main']))[0].total;
+  // 期初 30,000＋收入 10,000－轉出 3,000－期末 25,000＝支出 12,000；不計入帳戶的增值與扣款不混進來
+  assert.deepEqual([main.spentCents, main.fixedOutCents, main.floatingOutCents, main.livingCents, main.transferCents], [1200000, 800000, 230000, 170000, -300000]);
+  assert.ok(main.issues.some(i => i.code === 'fixedOutOfScope' && i.accountId === 'inv' && i.cents === -100000), '不計入帳戶的固定支出要說明');
+  // 還沒寫進帳本的推算互轉，逐帳戶與合計一致
+  const moved = [{ id: 'a', date: '2026-10-01', balances: { main: 1000000, sav: 0 } }, { id: 'b', date: '2026-10-31', balances: { main: 800000, sav: 200000 } }];
+  const q = Snap.periods(moved, [], [], new Set(['main']))[0];
+  assert.deepEqual([q.total.spentCents, q.total.transferCents, q.total.livingCents], [0, -200000, 0]);
+  assert.deepEqual(plain(q.accounts.map(x => x.spentCents)), [0, 0]);
 });
 
 test('核對頁支出一律顯示 spentCents，並提供月收支', () => {

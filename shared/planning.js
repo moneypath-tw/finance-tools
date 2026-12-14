@@ -867,8 +867,8 @@ const Planning = (() => {
     // 4. 月度餘裕：收入－固定－生活費預算－建議儲蓄
     const basis = health.savingsBasis || { incomeCents: health.incomeCents, livingCents: health.expenses.livingCents };
     add('flex', '月度餘裕＝收入扣各項', health.monthlyFlexCents, basis.incomeCents - health.fixedExpenseCents - basis.livingCents - health.recommendedSavingCents);
-    // 5. 各期：生活費殘差＝流出－固定支出－浮動流出＋浮動流入（只有一條公式，見 Snapshots）
-    periods.forEach((p, i) => add(`period-${i}`, '各期生活費殘差', p.total.livingCents, p.total.outflowCents - p.total.fixedOutCents - (p.total.floatingOutCents || 0) + (p.total.floatingInCents || 0)));
+    // 5. 各期：生活費＝支出－固定支出－浮動支出（只有一條公式，見 Snapshots）
+    periods.forEach((p, i) => add(`period-${i}`, '各期生活費殘差', p.total.livingCents, p.total.spentCents - p.total.fixedOutCents - (p.total.floatingOutCents || 0)));
     return out;
   };
   // 生活費建議值（首頁「套用為預算」的唯一來源）：三個依據各管一件事

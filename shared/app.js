@@ -2593,16 +2593,16 @@ const App = (() => {
         el('h3', { text: `最近一期：${p.from} → ${p.to}（${p.days} 天）` }),
         el('div', { class: 'health-grid' }, [
           card('推算支出', outflowText(t.spentCents), per30Text),
-          card('期間收入', Money.formatTWD(t.incomeCents), `固定支出（計畫）${Money.formatTWD(t.fixedOutCents)}・生活花費約 ${outflowText(t.livingCents)}`),
-          card('全部帳戶變動', Money.formatTWD(t.changeCents), t.transferCents ? `含與未核對帳戶的轉帳 ${Money.formatTWD(t.transferCents)}` : '＝收入−支出')
+          card('期間收入', Money.formatTWD(t.incomeCents), `固定支出（計畫）${Money.formatTWD(t.fixedOutCents)}${t.floatingOutCents ? `・浮動支出 ${Money.formatTWD(t.floatingOutCents)}` : ''}・生活花費約 ${outflowText(t.livingCents)}`),
+          card('計入帳戶餘額變動', Money.formatTWD(t.changeCents), t.transferCents ? `含和其他帳戶的轉帳 ${Money.formatTWD(t.transferCents)}` : '＝收入−支出')
         ]),
         foldNotes('recon-used-how', '「支出」怎麼算', [
           '支出＝期初＋收入（固定出入帳＋手記）＋轉帳淨額−期末，是推算值，不是逐筆明細。',
-          '有記帳的互轉不算花費；兩邊餘額一減一增的會自動推算記入。',
+          '記帳的互轉（含轉到不計入帳戶）不算花費；一減一增會自動推算記入。',
           '沒記、也配不出另一邊的互轉，會讓個別帳戶一邊多花、一邊多存；加總不受影響。',
           '沒記的利息、退款、收入會讓支出偏低，甚至變成「多出」。',
           '第一次核對的新帳戶可填期初餘額；沒填以 0 計。這次或上次沒填的帳戶不計入。',
-          '生活花費只算計入的帳戶；轉帳、退款、獎金不算花費。原因見下方。'
+          '支出、收入只算計入的帳戶。支出＝固定＋浮動＋生活。原因見下方。'
         ]),
         (() => {
           const rows = (t.issues || []).map(i => Snapshots.explainIssue(i, Money.formatTWD, nameOf)).filter(Boolean);
@@ -2614,7 +2614,7 @@ const App = (() => {
         })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（已扣掉有記帳的轉帳；沒記又配不出的互轉仍僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, ['帳戶', '期初', '收入', '轉帳', '期末', '推算支出'].map(h => el('th', { text: h })))]),
-          el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: a.isNew ? `${nameOf(a.id)}（新帳戶，期初以 0 計；可在核對補填）` : nameOf(a.id) }),
+          el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: `${nameOf(a.id)}${a.inScope ? '' : '（不計入）'}${a.isNew ? '（新帳戶，期初以 0 計；可在核對補填）' : ''}` }),
             ...[a.startCents, a.incomeCents, a.transferCents, a.endCents].map(v => el('td', { class: 'mono', text: Money.formatTWD(v) })),
             el('td', { class: 'mono', text: outflowText(a.spentCents) })])))
         ])])]),
@@ -2662,7 +2662,7 @@ const App = (() => {
             el('p', { class: 'mono big', text: `支出 ${outflowText(roll.outflowPer30Cents)}` }),
             el('p', { class: 'notice', text: `固定支出 ${Money.formatTWD(roll.fixedPer30Cents)}` }),
             el('p', { class: 'notice', text: `＋生活花費 ${outflowText(roll.livingPer30Cents)}` }),
-            roll.adjustPer30Cents ? el('p', { class: 'notice', text: `＋浮動收支／轉帳／不計入帳戶調整 ${outflowText(roll.adjustPer30Cents)}（讓三項加起來等於支出）` }) : null,
+            roll.floatingPer30Cents ? el('p', { class: 'notice', text: `浮動支出 ${Money.formatTWD(roll.floatingPer30Cents)}（固定＋浮動＋生活＝支出）` }) : null,
             el('p', { class: 'notice', text: roll.assetChangePer30Cents === null ? '總資產變化資料不足' : `總資產每 30 天變化 ${Money.formatTWD(roll.assetChangePer30Cents)}` }),
             roll.unrecordedCents ? el('p', { class: 'notice neg', text: `這段各期合計 ${Money.formatTWD(roll.unrecordedCents)} 對不上帳` }) : null
           ]) : null;
