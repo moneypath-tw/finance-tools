@@ -163,14 +163,13 @@ const Planning = (() => {
     return cycles.map(c => {
       const inside = realized.filter(e => e.date >= c.start && e.date < c.next);
       const sum = (pred) => inside.filter(pred).reduce((s, e) => s + cents(e), 0);
-      const incomeCents = sum(e => e.type === 'income');
-      const expenseCents = sum(e => e.type === 'expense');
+      const { incomeCents, expenseCents } = Money.sumLedger(inside);
       const toSavingsCents = sum(e => e.type === 'transfer' && saving.has(e.toAccount) && !saving.has(e.fromAccount));
       const withdrawnCents = sum(e => e.type === 'transfer' && saving.has(e.fromAccount) && !saving.has(e.toAccount));
       const byCategory = {};
       const { matched } = fixedEntryMatch({ entries, items, from: c.start, to: c.next });
       for (const e of inside) if (isLivingSpend(e, livingIds, matched)) byCategory[e.category || '未分類'] = (byCategory[e.category || '未分類'] || 0) + cents(e);
-      const flowsToEnd = realized.filter(e => e.date < c.next).reduce((s, e) => s + (e.type === 'income' ? cents(e) : e.type === 'expense' ? -cents(e) : 0), 0);
+      const flowsToEnd = Money.sumLedger(realized.filter(e => e.date < c.next)).netCents;
       return {
         start: c.start, next: c.next, incomeCents, expenseCents,
         livingCents: Object.values(byCategory).reduce((s, v) => s + v, 0),
@@ -947,13 +946,13 @@ const Planning = (() => {
     }
     if (income <= 0) issues.push('尚無本月收入，無法判斷儲蓄率');
     if (actualSavingsCents < 0) issues.push('本月支出已高於收入');
-    else if (actualSavingsRate !== null && actualSavingsRate < bands.low) issues.push(`本月儲蓄率低於 ${Math.round(bands.low * 100)}%，緩衝不足`);
-    else if (actualSavingsRate !== null && actualSavingsRate < targetRate) issues.push(`本月儲蓄率尚未達到 ${targetPct} 規劃基準`);
+    else if (actualSavingsRate !== null && actualSavingsRate < bands.low) issues.push(`本期儲蓄率低於 ${Math.round(bands.low * 100)}%，緩衝不足`);
+    else if (actualSavingsRate !== null && actualSavingsRate < targetRate) issues.push(`本期儲蓄率尚未達到 ${targetPct} 規劃基準`);
     if (livingSpaceCents <= 0 && income > 0) issues.push('扣除固定支出與應儲蓄後，已無每日生活費空間');
-    if (attainmentRate !== null && attainmentRate < 1) issues.push('本月儲蓄尚未達成建議金額');
+    if (attainmentRate !== null && attainmentRate < 1) issues.push('本期儲蓄尚未達成建議金額');
     if (actualIncomeCents > 0 && actualSavingsCents >= 0) strengths.push('本月收入仍高於或等於支出，現金流維持非負');
-    if (actualSavingsRate !== null && actualSavingsRate >= targetRate) strengths.push(`本月儲蓄率 ${(actualSavingsRate * 100).toFixed(1)}%，已達 ${targetPct} 規劃基準`);
-    if (attainmentRate !== null && attainmentRate >= 1) strengths.push('本月實際儲蓄已達成建議金額');
+    if (actualSavingsRate !== null && actualSavingsRate >= targetRate) strengths.push(`本期儲蓄率 ${(actualSavingsRate * 100).toFixed(1)}%，已達 ${targetPct} 規劃基準`);
+    if (attainmentRate !== null && attainmentRate >= 1) strengths.push('本期實際儲蓄已達成建議金額');
     if (fixedSaving > 0) strengths.push('已建立固定儲蓄安排，降低遺漏儲蓄的機會');
     if (livingSpaceCents > 0 && income > 0) strengths.push('依目前規劃，扣除固定支出與應儲蓄後仍保有生活費空間');
     return { recommendedSavingCents, plannedSavingsRate, actualSavingsCents, actualSavingsRate, attainmentRate, dailyLivingCents, health, issues, strengths };

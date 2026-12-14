@@ -67,18 +67,23 @@ const Money = (() => {
     return { recent, older };
   };
 
-  // 依 key 分組加總（key 可以是分類、帳戶、年月...），加總前一律先換算成台幣，避免混幣別直接相加
-  const groupSum = (entries, keyFn, filterFn = () => true) => {
+  // 帳本收支加總的唯一算法（月度、年度、趨勢、本期、週期報表都從這裡取）：
+  // 只算已入帳的收入與支出（預計、轉帳、願望清單不算），一律換台幣、支出含手續費並以正數回傳，net＝收入−支出。
+  // 缺匯率的紀錄當 0；keyFn 回空值的紀錄不分組
+  const ledgerTotals = (entries, keyFn = () => 'all') => {
     const out = {};
-    for (const e of entries) {
-      if (!filterFn(e)) continue;
+    for (const e of entries || []) {
+      if (e.status === 'projected' || (e.type !== 'income' && e.type !== 'expense')) continue;
       const k = keyFn(e);
-      if (k === null || k === undefined) continue;
-      // 缺匯率的紀錄先跳過加總（當 0），畫面上另外會提示
-      out[k] = (out[k] || 0) + (entryTWDCents(e) ?? 0);
+      if (!k) continue;
+      const cents = Math.abs(entryTWDCents(e) ?? 0);
+      const row = out[k] || (out[k] = { incomeCents: 0, expenseCents: 0, netCents: 0 });
+      row[e.type === 'income' ? 'incomeCents' : 'expenseCents'] += cents;
+      row.netCents = row.incomeCents - row.expenseCents;
     }
     return out;
   };
+  const sumLedger = (entries) => ledgerTotals(entries).all || { incomeCents: 0, expenseCents: 0, netCents: 0 };
   const calcExpenseAverages = (entries) => {
     const expenses = (entries || []).filter(e => e.type === 'expense' && e.status !== 'projected' && /^\d{4}-\d{2}/.test(e.date || ''));
     if (!expenses.length) return { monthCount: 0, totalCents: 0, rows: [] };
@@ -974,7 +979,7 @@ const Money = (() => {
   // 薪資年成長率超過這個值就提醒（台灣長期約 2～4%；2026-11 實存檔曾因舊預設 20% 把「往後應有月薪」拉到 13 萬）
   const SALARY_GROWTH_WARN_RATE = 0.08;
   return {
-    SALARY_GROWTH_WARN_RATE, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, groupSum, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
+    SALARY_GROWTH_WARN_RATE, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, ledgerTotals, sumLedger, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
     backfillStartYm, getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
   };
 })();

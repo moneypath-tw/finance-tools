@@ -572,14 +572,8 @@ const App = (() => {
     const emergencyAccountId = config.dashboard.emergencyAccountId;
     const facts = cycleFacts(now, recurring);
     // 月界線＝結薪日：本期是 cycle.start（含）到 cycle.next（不含），不是日曆月；實際收支與每日生活費天數都用這一期
-    let actualIncome = 0, actualExpense = 0;
-    for (const entry of ledger.entries) {
-      if (!entry.date || entry.date < facts.cycle.start || entry.date >= facts.cycle.next || entry.status === 'projected') continue;
-      const amount = Money.entryTWDCents(entry);
-      if (amount === null) continue;
-      if (entry.type === 'income') actualIncome += Math.max(0, amount);
-      else if (entry.type === 'expense') actualExpense += Math.abs(amount);
-    }
+    const { incomeCents: actualIncome, expenseCents: actualExpense } = Money.sumLedger(
+      ledger.entries.filter(e => e.date && e.date >= facts.cycle.start && e.date < facts.cycle.next));
     const daysInMonth = facts.cycle.totalDays;
     // 滾動儲蓄率：最近幾個完整發薪週期的累計實得，算出真正平均收入與建議儲蓄率（不足兩期時用基準與計畫收入）
     const cycleReportList = Planning.cycleReports({ entries: ledger.entries, items: recurring.items, livingIds: facts.spendAccounts.ids, savingIds: [], cycles: Planning.pastCycles({ entries: ledger.entries, payday: facts.cycle.payday, today: now, count: PLANNING_RULES.habitCycles }) });
@@ -1144,8 +1138,8 @@ const App = (() => {
       { value: 'recommendedSaving', label: '收支｜應儲蓄', amountCents: savingsHealth.recommendedSavingCents, note: `${savingsHealth.realistic.fundedCents < savingsHealth.recommendedSavingCents ? `收入只夠存 ${Money.formatTWD(savingsHealth.realistic.fundedCents)}（收入－固定支出－生活費）・` : ''}${savingsHealth.savingsBasis.ready ? '' : '收入或生活費是估值（還沒有完整一期實收）・'}實際可存率${savingsHealth.realistic.rate === null ? '—' : (savingsHealth.realistic.rate * 100).toFixed(1) + '%'}` },
       { value: 'dailyLiving', label: '收支｜每日生活費', amountCents: savingsHealth.dailyLivingCents, note: `${allocation.unallocatedCents > 0 ? `生活費 ${Money.formatTWD(expenses.livingCents)}＋未分配 ${Money.formatTWD(allocation.unallocatedCents)}` : '生活費預算'}，本月計畫平均；實際剩多少看分配狀態` },
       { value: 'monthlyFlex', label: '收支｜月度餘裕', amountCents: monthlyFlex, note: monthlyFlex < 0 ? '收入不夠付完支出與應儲蓄' : '付完支出、存完應儲蓄後還剩' },
-      { value: 'actualSaving', label: '收支｜本月實際儲蓄', amountCents: savingsHealth.actualSavingsCents, note: savingsHealth.health.label },
-      { value: 'actualSavingsRate', label: '比率｜本月儲蓄率', valueNumber: savingsHealth.actualSavingsRate, format: 'percent', note: savingsHealth.health.label },
+      { value: 'actualSaving', label: '收支｜本期實際儲蓄', amountCents: savingsHealth.actualSavingsCents, note: savingsHealth.health.label },
+      { value: 'actualSavingsRate', label: '比率｜本期儲蓄率', valueNumber: savingsHealth.actualSavingsRate, format: 'percent', note: savingsHealth.health.label },
       { value: 'attainmentRate', label: '比率｜儲蓄達成率', valueNumber: savingsHealth.attainmentRate, format: 'percent', note: `應儲蓄 ${Money.formatTWD(savingsHealth.recommendedSavingCents)}` },
       { value: 'emergencyBalance', label: '緊急預備金｜目前餘額', amountCents: emergencyBalance, note: emergencyAccountIds().map(accountName).join('＋') },
       { value: 'emergencyGap', label: `緊急預備金｜距${emergencyPlan().targetMonths}個月差額`, amountCents: emergencyGap, note: emergencyGap > 0 ? '仍需補足' : `已達${emergencyPlan().targetMonths}個月目標` }
@@ -1953,54 +1947,50 @@ const App = (() => {
       return;
     }
 
-    // 換算成台幣後才能加總，避免不同幣別的原始金額直接相加（先前修正過的重點原則）
-    const twd = (e) => Money.entryTWDCents(e) ?? 0;
-
     const balancesById = getAccountBalances();
-    const byAccount = Object.fromEntries(config.accountProfiles.map(a => [a.name, balancesById[a.id] || 0]));
     // 總覽與趨勢只算已發生的帳目；預計帳目另在帳本列表顯示，不混進實際金額
     const realized = ledger.entries.filter((e) => e.status !== 'projected');
-    const byMonth = Money.groupSum(realized, (e) => e.date?.slice(0, 7), (e) => e.type !== 'wishlist' && e.type !== 'transfer');
-    const nonEssential = realized.filter((e) => e.type === 'expense' && e.essential === false)
-      .reduce((s, e) => s + twd(e), 0);
-    const reimbursable = realized.filter((e) => e.type === 'expense' && e.reimbursable)
-      .reduce((s, e) => s + twd(e), 0);
+    const nonEssential = Money.sumLedger(realized.filter((e) => e.essential === false)).expenseCents;
+    const reimbursable = Money.sumLedger(realized.filter((e) => e.reimbursable)).expenseCents;
     // 可動用資金＝流動性帳戶餘額（含期初餘額），與首頁健檢同一算法
     const available = liquidAssetsCents(balancesById);
     const savingsHealth = currentMonthSavingsHealth();
     const expenseAverages = Money.calcExpenseAverages(realized);
 
-    const table = (title, obj, limits) => {
-      const rows = Object.entries(obj).map(([k, v]) => {
-        const limit = limits && limits[k];
-        const over = limit !== undefined && Math.abs(v) > limit;
-        return el('tr', {}, [
-          el('td', { text: k }),
-          el('td', { class: 'mono' + (over ? ' over' : ''), text: Money.formatTWD(v) }),
-          el('td', { text: limit !== undefined ? Money.formatTWD(limit) : '—' })
-        ]);
-      });
-      return el('div', { class: 'summary-block detail-only' }, [
-        el('h3', { text: title }),
-        el('table', {}, [el('tbody', {}, rows)])
-      ]);
-    };
+    const money = (cents, cls = '') => el('td', { class: `mono${cls}${cents < 0 ? ' neg' : ''}`, text: Money.formatTWD(cents) });
+    const headRow = (labels) => el('thead', {}, [el('tr', {}, labels.map(h => el('th', { text: h })))]);
+    // 以帳戶 id 列出（同名帳戶不會互蓋）；沒指定帳戶的收支不在任何餘額裡，另列一行讓數字對得起來
+    const unassigned = Money.sumLedger(realized.filter((e) => !e.account)).netCents;
+    const balanceRows = config.accountProfiles.map(a => [a.name, balancesById[a.id] || 0]);
+    if (unassigned) balanceRows.push(['沒指定帳戶（未算進任何帳戶）', unassigned]);
+    const balanceBlock = el('div', { class: 'summary-block detail-only' }, [
+      el('h3', { text: '各帳戶目前餘額' }),
+      el('p', { class: 'notice', text: '最近核對或期初餘額，加收入、減支出、加減轉帳。' }),
+      el('table', {}, [el('tbody', {}, balanceRows.map(([name, cents]) => el('tr', {}, [el('td', { text: name }), money(cents)])))])
+    ]);
 
-    const byMonthExpense = Money.groupSum(realized, (e) => e.date?.slice(0, 7), (e) => e.type === 'expense');
-    const byMonthSalary = Money.groupSum(realized, (e) => e.date?.slice(0, 7), (e) => e.type === 'income');
-    const byYearIncome = Money.groupSum(realized, e => e.date?.slice(0, 4), e => e.type === 'income');
-    const byYearExpense = Money.groupSum(realized, e => e.date?.slice(0, 4), e => e.type === 'expense');
-    const years = [...new Set([...Object.keys(byYearIncome), ...Object.keys(byYearExpense)])].filter(Boolean).sort();
+    const byMonth = Money.ledgerTotals(realized, (e) => e.date?.slice(0, 7));
+    const byYear = Money.ledgerTotals(realized, (e) => e.date?.slice(0, 4));
+    const monthBlock = el('div', { class: 'summary-block detail-only' }, [
+      el('h3', { text: '月度彙總' }),
+      el('p', { class: 'notice', text: '只加總已入帳的逐筆帳目，按日曆月。' }),
+      el('p', { class: 'notice', text: '帳戶核對的總收支由餘額推算，兩者可能不同。' }),
+      el('div', { class: 'table-scroll' }, [el('table', {}, [headRow(['月份', '收入', '支出', '收支相抵']),
+        el('tbody', {}, Object.keys(byMonth).sort().map(m => el('tr', {}, [el('td', { text: m }),
+          money(byMonth[m].incomeCents), money(byMonth[m].expenseCents), money(byMonth[m].netCents)])))])])
+    ]);
+    const years = Object.keys(byYear).sort();
     const annualRows = years.map((year, index) => {
-      const yearIncome = byYearIncome[year] || 0;
-      const yearExpense = Math.abs(byYearExpense[year] || 0);
-      const net = yearIncome - yearExpense;
-      const previousYear = years[index - 1];
-      const previousNet = previousYear ? (byYearIncome[previousYear] || 0) - Math.abs(byYearExpense[previousYear] || 0) : null;
-      return el('tr', {}, [el('td', { text: year }), el('td', { class: 'mono', text: Money.formatTWD(yearIncome) }), el('td', { class: 'mono', text: Money.formatTWD(yearExpense) }), el('td', { class: `mono${net < 0 ? ' neg' : ''}`, text: Money.formatTWD(net) }), el('td', { class: `mono${previousNet !== null && net - previousNet < 0 ? ' neg' : ''}`, text: previousNet === null ? '—' : Money.formatTWD(net - previousNet) })]);
+      const row = byYear[year];
+      const previous = byYear[years[index - 1]];
+      return el('tr', {}, [el('td', { text: year }), money(row.incomeCents), money(row.expenseCents), money(row.netCents),
+        previous ? money(row.netCents - previous.netCents) : el('td', { class: 'mono', text: '—' })]);
     });
-    const annualBlock = el('details', { class: 'summary-block compact-settings detail-only' }, [el('summary', { text: '年度收支與淨現金流' }), annualRows.length ? el('div', { class: 'table-scroll' }, [el('table', {}, [el('thead', {}, [el('tr', {}, [el('th', { text: '年度' }), el('th', { text: '收入' }), el('th', { text: '支出' }), el('th', { text: '淨現金流' }), el('th', { text: '較前期' })])]), el('tbody', {}, annualRows)])]) : el('p', { class: 'notice', text: '尚無年度資料。' })]);
-    const trendSVG = Money.buildTrendChartSVG(byMonthExpense, byMonthSalary);
+    const annualBlock = el('details', { class: 'summary-block compact-settings detail-only' }, [el('summary', { text: '年度收支與淨現金流' }),
+      annualRows.length ? el('div', { class: 'table-scroll' }, [el('table', {}, [headRow(['年度', '收入', '支出', '淨現金流', '較前期']),
+        el('tbody', {}, annualRows)])]) : el('p', { class: 'notice', text: '尚無收支資料。' })]);
+    const pick = (key) => Object.fromEntries(Object.entries(byMonth).map(([m, row]) => [m, row[key]]));
+    const trendSVG = Money.buildTrendChartSVG(pick('expenseCents'), pick('incomeCents'));
 
     const trendBlock = el('div', { class: 'summary-block detail-only' }, [
       el('h3', { text: '趨勢總覽（紅色長條＝月支出，綠線＝月收入）' })
@@ -2019,8 +2009,8 @@ const App = (() => {
 
     put(box,
       el('div', { class: 'health-grid' }, [
-        el('div', { class: 'summary-block highlight' }, [el('h3', { text: '本月實際儲蓄' }), el('p', { class: 'mono big', text: Money.formatTWD(savingsHealth.actualSavingsCents) })]),
-        el('div', { class: 'summary-block highlight' }, [el('h3', { text: '本月儲蓄率' }), el('p', { class: 'mono big', text: savingsHealth.actualSavingsRate === null ? '尚無收入' : `${(savingsHealth.actualSavingsRate * 100).toFixed(1)}%` }), el('p', { class: `notice health-${savingsHealth.health.level}`, text: savingsHealth.health.label })]),
+        el('div', { class: 'summary-block highlight' }, [el('h3', { text: '本期實際儲蓄（發薪週期）' }), el('p', { class: 'mono big', text: Money.formatTWD(savingsHealth.actualSavingsCents) })]),
+        el('div', { class: 'summary-block highlight' }, [el('h3', { text: '本期儲蓄率' }), el('p', { class: 'mono big', text: savingsHealth.actualSavingsRate === null ? '尚無收入' : `${(savingsHealth.actualSavingsRate * 100).toFixed(1)}%` }), el('p', { class: `notice health-${savingsHealth.health.level}`, text: savingsHealth.health.label })]),
         el('div', { class: 'summary-block highlight' }, [el('h3', { text: '月儲蓄達成率' }), el('p', { class: 'mono big', text: savingsHealth.attainmentRate === null ? '—' : `${Math.max(0, savingsHealth.attainmentRate * 100).toFixed(0)}%` }), el('p', { class: 'notice', text: `應儲蓄 ${Money.formatTWD(savingsHealth.recommendedSavingCents)}` })])
       ]),
       el('div', { class: 'summary-block highlight' }, [
@@ -2030,8 +2020,8 @@ const App = (() => {
         el('p', {}, [document.createTextNode('可報銷總額：'), el('span', { class: 'mono', text: Money.formatTWD(reimbursable) })])
       ]),
       expenseAverageBlock,
-      table('各帳戶目前餘額（起始餘額 ＋ 收入 − 支出）', byAccount, null),
-      table('月度彙總', byMonth, null),
+      balanceBlock,
+      monthBlock,
       annualBlock,
       trendBlock
     );

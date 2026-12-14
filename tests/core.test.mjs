@@ -369,12 +369,12 @@ test('成本目標已存金額：同帳戶先保留緊急預備金，再依期�
   assert.equal(pooled.bad.monthlyRequiredCents, 0);
 });
 
-test('本月儲蓄評估用呼叫端給的應儲蓄，問題點與每日生活費跟摘要卡一致', () => {
+test('本期儲蓄評估用呼叫端給的應儲蓄，問題點與每日生活費跟摘要卡一致', () => {
   const base = { incomeCents: 4000000, fixedExpenseCents: 1500000, fixedSavingCents: 0, actualIncomeCents: 4000000, actualExpenseCents: 3000000, daysInMonth: 30 };
   const planned = api.Planning.assessMonthlySavings({ ...base, recommendedSavingCents: 2000000 });
   assert.equal(planned.recommendedSavingCents, 2000000);
   assert.equal(planned.dailyLivingCents, Math.floor((4000000 - 1500000 - 2000000) / 30));
-  assert.ok(planned.issues.includes('本月儲蓄尚未達成建議金額')); // 實存 1 萬 < 應存 2 萬
+  assert.ok(planned.issues.includes('本期儲蓄尚未達成建議金額')); // 實存 1 萬 < 應存 2 萬
   assert.equal(api.Planning.assessMonthlySavings(base).recommendedSavingCents, 800000); // 沒給時仍是收入 20%
 });
 
@@ -955,7 +955,7 @@ test('超過大小上限的匯入檔被拒絕，且不讀取內容', async () =>
 test('惡意匯入資料：所有字串欄位塞入 HTML 仍不會產生標籤', () => {
   const payload = '"><img src=x onerror=alert(1)><svg onload=alert(1)>';
   const ledger = { schemaVersion: 2, entries: [{ id: payload, date: `2026-${payload}`, type: 'expense', category: payload, account: payload, amountCents: -100, note: payload }] };
-  const svg = api.Money.buildTrendChartSVG(api.Money.groupSum(ledger.entries, (e) => e.date.slice(0, 7), (e) => e.type === 'expense'), {});
+  const svg = api.Money.buildTrendChartSVG(Object.fromEntries(Object.entries(api.Money.ledgerTotals(ledger.entries, (e) => e.date.slice(0, 7))).map(([m, r]) => [m, r.expenseCents])), {});
   assert.ok(!/<img|<svg[^>]*onload|onerror=/i.test(svg.replace(/^<svg viewBox="[^"]*"[^>]*>/, '')));
   const bad = { ...ledger, entries: [{ ...ledger.entries[0], amountCents: '1" onload="alert(1)' }] };
   assert.ok(api.Validation.validateLedger(bad).errors.some((e) => e.code === 'INVALID_MONEY' || /amountCents/.test(e.path)));
@@ -2941,4 +2941,18 @@ test('核對頁支出一律顯示 spentCents，並提供月收支', () => {
   const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
   assert.ok(/Snapshots\.monthSummary\(/.test(src), '要有月收支');
   assert.ok(!/outflowText\([^)]*\.outflowCents\)/.test(src), '畫面支出不可用不含手記收入的 outflowCents');
+});
+
+test('帳本收支加總只有一套：不漏沒指定帳戶的收入，預計與轉帳不算', () => {
+  const row = (id, type, cents, extra = {}) => ({ id, date: '2026-12-10', type, account: 'main', currency: 'TWD', rateToTWD: 1, amountCents: cents, status: 'realized', ...extra });
+  const entries = [row('i', 'income', 500000), row('e', 'expense', -200000, { feeCents: 1500 }), row('n', 'income', 70000, { account: null }),
+    row('p', 'income', 999, { status: 'projected' }), row('t', 'transfer', 1000, { account: null, fromAccount: 'main', toAccount: 'sav' })];
+  assert.deepEqual(plain(api.Money.sumLedger(entries)), { incomeCents: 570000, expenseCents: 201500, netCents: 368500 });
+  const snaps = [{ id: 'a', date: '2026-12-01', balances: { main: 1000000 } }, { id: 'b', date: '2026-12-14', balances: { main: 1070000 } }];
+  const { total } = Snap.periods(snaps, [], [row('n', 'income', 70000, { account: null })])[0];
+  assert.equal(total.incomeCents, 70000);
+  assert.equal(total.spentCents, 0);
+  assert.equal(total.livingCents, 0);
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8') + fs.readFileSync(path.join(root, 'shared/planning.js'), 'utf8');
+  assert.ok(!/groupSum|byAccount = Object\.fromEntries/.test(src), '加總只走 ledgerTotals，帳戶不得用名稱當鍵');
 });
