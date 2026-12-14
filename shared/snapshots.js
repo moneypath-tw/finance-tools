@@ -139,23 +139,24 @@ const Snapshots = (() => {
       total.fixedOutCents += unassignedFixed;
       total.livingCents -= unassignedFixed;
       const issues = [];
+      let matchedIds = new Set();
       if (entries) {
         const old = new Set(accounts.filter(x => !x.isNew).map(x => x.id));
         const nextDay = (ymd) => Money.ymd(new Date(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + 1));
         const { matched } = Planning.fixedEntryMatch({ entries, items: flows, from: nextDay(a.date), to: nextDay(b.date) });
+        matchedIds = matched;
         const resid = new Map(accounts.filter(x => !x.isNew).map(x => [x.id, x.changeCents - x.inCents + x.fixedOutCents]));
         // Floating cash flows explain part of the balance change: income would hide spending and a one-off
         // expense would inflate it, so livingCents excludes them (same account set as livingCents)
         const all = new Set(counted.map(x => x.id));
         let floatingInCents = 0, floatingOutCents = 0, manualInCents = 0, transferOutCents = 0, noRate = 0;
-        const recorded = [], transferNet = new Map();
+        const recorded = [];
         for (const e of entries) {
           if (e.status === 'projected' || e.recurringFlowId || matched.has(e.id) || !(e.date > a.date && e.date <= b.date)) continue;
           if (e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
           if (e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
           for (const [id, cents] of Money.entryDeltas(e)) {
             if (resid.has(id)) resid.set(id, resid.get(id) - cents);
-            if (e.type === 'transfer') transferNet.set(id, (transferNet.get(id) || 0) + cents);
             if (!all.has(id)) continue;
             if (e.floating) { if (cents > 0) floatingInCents += cents; else floatingOutCents -= cents; }
             // 一般手記收入（退款、獎金…）讓餘額變多，不是生活花費變少，加回去
@@ -166,9 +167,6 @@ const Snapshots = (() => {
         }
         for (const x of accounts) {
           x.unrecordedCents = resid.has(x.id) ? snapNoise(resid.get(x.id)) : null;
-          // 已記帳的轉帳（含自動推算的）讓餘額變動，不是花費：各帳戶「推算用掉」要把它扣回去（加總不受影響）
-          x.transferCents = transferNet.get(x.id) || 0;
-          x.spentCents = x.outflowCents + x.transferCents;
         }
         total.unrecordedCents = [...resid.values()].reduce((s, v) => s + snapNoise(v), 0);
         total.floatingInCents = floatingInCents;
@@ -202,8 +200,24 @@ const Snapshots = (() => {
         if (noRate) issues.push({ code: 'noRate', count: noRate });
         if (scopeIds) for (const x of accounts) if (!scopeIds.has(x.id) && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: 'outOfScope', accountId: x.id, cents: x.unrecordedCents });
       }
+      // 支出＝期初＋收入（固定排程＋手記）＋轉帳淨額−期末：收入−支出＋轉帳淨額＝帳戶變動，畫面上加得起來。
+      //   outflowCents 不含手記收入與轉帳，只供生活花費殘差使用，不直接顯示
+      const entryFlow = new Map(accounts.map(x => [x.id, { income: 0, transfer: 0 }]));
+      for (const e of entries || []) {
+        if (e.status === 'projected' || e.recurringFlowId || matchedIds.has(e.id) || !(e.date > a.date && e.date <= b.date) || (e.type !== 'income' && e.type !== 'transfer')) continue;
+        for (const [id, cents] of Money.entryDeltas(e)) if (entryFlow.has(id)) entryFlow.get(id)[e.type] += cents;
+      }
+      for (const x of accounts) {
+        const flow = entryFlow.get(x.id);
+        x.incomeCents = x.inCents + flow.income;
+        x.transferCents = flow.transfer;
+        x.spentCents = x.startCents + x.incomeCents + x.transferCents - x.endCents;
+      }
+      total.incomeCents = sum('incomeCents') + (plan[UNASSIGNED]?.inCents || 0);
+      total.transferCents = sum('transferCents');
+      total.spentCents = total.startCents + total.incomeCents + total.transferCents - total.endCents;
       total.issues = issues;
-      total.outflowPer30Cents = days > 0 ? Math.round(total.outflowCents * 30 / days) : null;
+      total.outflowPer30Cents = days > 0 ? Math.round(total.spentCents * 30 / days) : null;
       result.push({ from: a.date, to: b.date, toId: b.id, days, note: b.note || '', accounts, total });
     }
     return result.reverse();
@@ -297,6 +311,16 @@ const Snapshots = (() => {
   // 各期比較的滾動平均：核對日不固定，所以按天數加權換成每 30 天，而不是把各期的數字直接平均。
   //   periodList＝periods() 輸出（新到舊）；windowN＝最近幾期（null＝全部累計）。回傳最近 windowN 期的平均每 30 天，與涵蓋的起訖日、期數。
   //   資產變化取 assetSeries 同一天的 changeCents（第一筆沒有前一次可比，不計入）。
+  const spentOf = (total) => total.spentCents ?? total.outflowCents ?? 0;
+  // 某月的總收支：結束日落在該月的各期加總（跨月的那一期整期算在結束月，回傳起訖日讓畫面講清楚涵蓋範圍）
+  const monthSummary = (periodList, ym) => {
+    const used = (periodList || []).filter(p => p.to.slice(0, 7) === ym);
+    if (!used.length) return null;
+    const sum = (pick) => used.reduce((s, p) => s + pick(p.total), 0);
+    const spentCents = sum(spentOf), fixedCents = sum(t => t.fixedOutCents || 0), incomeCents = sum(t => t.incomeCents || 0);
+    return { ym, periods: used.length, from: used[used.length - 1].from, to: used[0].to,
+      incomeCents, spentCents, fixedCents, otherCents: spentCents - fixedCents, netCents: incomeCents - spentCents };
+  };
   const rollingAverage = (periodList, windowN, assets = []) => {
     const used = (periodList || []).filter(p => p.days > 0).slice(0, windowN || undefined);
     if (!used.length) return null;
@@ -305,9 +329,9 @@ const Snapshots = (() => {
     const sum = (pick) => used.reduce((s, p) => s + pick(p), 0);
     const change = used.map(p => (assets.find(a => a.date === p.to) || {}).changeCents).filter(v => Number.isInteger(v));
     return { periods: used.length, days, from: used[used.length - 1].from, to: used[0].to,
-      outflowPer30Cents: per30(sum(p => p.total.outflowCents || 0)), fixedPer30Cents: per30(sum(p => p.total.fixedOutCents || 0)), livingPer30Cents: per30(sum(p => p.total.livingCents || 0)),
+      outflowPer30Cents: per30(sum(p => spentOf(p.total))), fixedPer30Cents: per30(sum(p => p.total.fixedOutCents || 0)), livingPer30Cents: per30(sum(p => p.total.livingCents || 0)),
       // 用掉 ≠ 固定＋生活：生活花費另扣浮動收支、手記收入、轉帳、不計入帳戶，差額單獨列出，畫面才加得起來
-      adjustPer30Cents: per30(sum(p => (p.total.outflowCents || 0) - (p.total.fixedOutCents || 0) - (p.total.livingCents || 0))),
+      adjustPer30Cents: per30(sum(p => spentOf(p.total) - (p.total.fixedOutCents || 0) - (p.total.livingCents || 0))),
       // 各期「少記」正負不互相抵銷（A 期少記支出、B 期少記收入不是對得上），所以逐期取絕對值再加
       unrecordedCents: sum(p => Math.abs(p.total.unrecordedCents || 0)),
       assetChangePer30Cents: change.length === used.length ? per30(change.reduce((s, v) => s + v, 0)) : null };
@@ -362,5 +386,5 @@ const Snapshots = (() => {
     }
   };
 
-  return { occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, assetSeries, explainIssue };
+  return { occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue };
 })();

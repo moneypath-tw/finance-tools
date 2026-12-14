@@ -2439,6 +2439,7 @@ const App = (() => {
   let pendingSnapshotDelete = null;
   let periodWindow = 3; // 各期比較的滾動窗口：最近幾期（0＝全部累計）
   let snapshotMessage = '';
+  let summaryMonth = null; // 月收支顯示哪個月；null＝最新一期的月份
   const localToday = () => Money.ymd(new Date());
   const renderSnapshots = () => {
     const box = $('#ledger-view');
@@ -2542,21 +2543,33 @@ const App = (() => {
         box.append(el('div', { class: 'summary-block' }, [el('h3', { text: `總資產曲線（目前 ${Money.formatTWD(lastPt.totalCents)}）` }), chart,
           el('p', { class: 'notice', text: `最近一期資產${lastPt.changeCents < 0 ? '減少' : '增加'} ${Money.formatTWD(Math.abs(lastPt.changeCents))}${lastPt.trend ? `・${{ up: '進步', down: '退步', flat: '持平' }[lastPt.trend]}` : ''}（紅點＝退步）` })]));
       }
+      const months = [...new Set(periods.map(x => x.to.slice(0, 7)))];
+      const month = Snapshots.monthSummary(periods, months.includes(summaryMonth) ? summaryMonth : months[0]);
+      // 期間太短就換算每 30 天會把單日花費放大很多，不顯示
+      const per30Text = p.days < 14 ? '期間不到 14 天，不換算每 30 天' : `換算每 30 天 ${outflowText(t.outflowPer30Cents)}`;
+      const card = (title, value, note) => el('div', { class: 'summary-block highlight' }, [el('h3', { text: title }), el('p', { class: 'mono big', text: value }), el('p', { class: 'notice', text: note })]);
       put(box,
+        el('h3', { text: `${month.ym} 總收支` }),
+        el('label', { class: 'field' }, [document.createTextNode('月份'), el('select', { onchange: (ev) => { summaryMonth = ev.target.value; renderSnapshots(); } },
+          months.map(ym => el('option', { value: ym, text: ym, selected: ym === month.ym ? 'selected' : undefined })))]),
+        el('div', { class: 'health-grid' }, [
+          card('收入', Money.formatTWD(month.incomeCents), '固定出入帳＋手記收入'),
+          card('支出', outflowText(month.spentCents), `固定 ${Money.formatTWD(month.fixedCents)}・其他 ${outflowText(month.otherCents)}`),
+          card('收支相抵', Money.formatTWD(month.netCents), month.netCents < 0 ? '支出大於收入' : '收入不小於支出')
+        ]),
+        el('p', { class: 'notice', text: `涵蓋 ${month.from} → ${month.to}` }),
+        el('p', { class: 'notice', text: '跨月的期間算在結束月。最後核對日之後還沒算到。' }),
         el('h3', { text: `最近一期：${p.from} → ${p.to}（${p.days} 天）` }),
         el('div', { class: 'health-grid' }, [
-          el('div', { class: 'summary-block highlight' }, [el('h3', { text: '推算用掉' }), el('p', { class: 'mono big', text: outflowText(t.outflowCents) }),
-            el('p', { class: 'notice', text: t.outflowPer30Cents === null ? '' : `換算每 30 天 ${outflowText(t.outflowPer30Cents)}` })]),
-          el('div', { class: 'summary-block highlight' }, [el('h3', { text: '其中固定支出（計畫）' }), el('p', { class: 'mono big', text: Money.formatTWD(t.fixedOutCents) }),
-            el('p', { class: 'notice', text: `生活花費約 ${outflowText(t.livingCents)}` })]),
-          el('div', { class: 'summary-block highlight' }, [el('h3', { text: '全部帳戶變動' }), el('p', { class: 'mono big', text: Money.formatTWD(t.changeCents) }),
-            el('p', { class: 'notice', text: `計畫存入 ${Money.formatTWD(t.inCents)}` })])
+          card('推算支出', outflowText(t.spentCents), per30Text),
+          card('期間收入', Money.formatTWD(t.incomeCents), `固定支出（計畫）${Money.formatTWD(t.fixedOutCents)}・生活花費約 ${outflowText(t.livingCents)}`),
+          card('全部帳戶變動', Money.formatTWD(t.changeCents), t.transferCents ? `含與未核對帳戶的轉帳 ${Money.formatTWD(t.transferCents)}` : '＝收入−支出')
         ]),
-        foldNotes('recon-used-how', '「用掉」怎麼算', [
-          '用掉＝期初＋計畫存入（固定出入帳）−期末，是推算值，不是逐筆明細。',
+        foldNotes('recon-used-how', '「支出」怎麼算', [
+          '支出＝期初＋收入（固定出入帳＋手記）＋轉帳淨額−期末，是推算值，不是逐筆明細。',
           '有記帳的互轉不算花費；兩邊餘額一減一增的會自動推算記入。',
           '沒記、也配不出另一邊的互轉，會讓個別帳戶一邊多花、一邊多存；加總不受影響。',
-          '利息、退款、計畫外收入會讓數字變成「多出」。',
+          '沒記的利息、退款、收入會讓支出偏低，甚至變成「多出」。',
           '第一次核對的新帳戶可填期初餘額；沒填以 0 計。這次或上次沒填的帳戶不計入。',
           '生活花費只算計入的帳戶；轉帳、退款、獎金不算花費。原因見下方。'
         ]),
@@ -2569,20 +2582,20 @@ const App = (() => {
               : el('p', { class: 'notice', text: '✓ 這一期對得上，沒有缺漏。' })]);
         })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（已扣掉有記帳的轉帳；沒記又配不出的互轉仍僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
-          el('thead', {}, [el('tr', {}, ['帳戶', '期初', '計畫存入', '期末', '推算用掉'].map(h => el('th', { text: h })))]),
+          el('thead', {}, [el('tr', {}, ['帳戶', '期初', '收入', '轉帳', '期末', '推算支出'].map(h => el('th', { text: h })))]),
           el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: a.isNew ? `${nameOf(a.id)}（新帳戶，期初以 0 計；可在核對補填）` : nameOf(a.id) }),
-            ...[a.startCents, a.inCents, a.endCents].map(v => el('td', { class: 'mono', text: Money.formatTWD(v) })),
-            el('td', { class: 'mono', text: outflowText(a.spentCents ?? a.outflowCents) })])))
+            ...[a.startCents, a.incomeCents, a.transferCents, a.endCents].map(v => el('td', { class: 'mono', text: Money.formatTWD(v) })),
+            el('td', { class: 'mono', text: outflowText(a.spentCents) })])))
         ])])]),
         el('h3', { text: '各期比較' }),
         ...(() => {
           const periodSplit = Money.splitRecentMonths(periods, x => x.to, localToday(), 3);
-          // 每期一列：期間、細線（長度＝該期推算用掉，相對本頁最大一期）、總資產變化；有少記才多一行提醒
-          const maxOutflow = Math.max(1, ...periods.map(x => Math.abs(x.total.outflowCents || 0)));
+          // 每期一列：期間、細線（長度＝該期推算支出，相對本頁最大一期）、總資產變化；有少記才多一行提醒
+          const maxOutflow = Math.max(1, ...periods.map(x => Math.abs(x.total.spentCents || 0)));
           const periodLines = (list) => el('ul', { class: 'period-lines' }, list.map(x => {
             const pt = assets.find(a => a.date === x.to) || {};
             const fill = el('span', { class: 'alloc-fill' });
-            fill.style.width = `${Math.max(1, Math.round(Math.abs(x.total.outflowCents || 0) / maxOutflow * 100))}%`; // CSSOM, not a style attribute (CSP)
+            fill.style.width = `${Math.max(1, Math.round(Math.abs(x.total.spentCents || 0) / maxOutflow * 100))}%`; // CSSOM, not a style attribute (CSP)
             const change = pt.changeCents === null || pt.changeCents === undefined ? '—' : Money.formatTWD(pt.changeCents);
             return el('li', {}, [
               el('span', { class: 'period-label', text: `${x.from.slice(5)}→${x.to.slice(5)}` }),
@@ -2592,12 +2605,12 @@ const App = (() => {
             ]);
           }));
           const periodTable = (list) => el('div', { class: 'table-scroll' }, [el('table', {}, [
-          el('thead', {}, [el('tr', {}, ['期間', '天數', '推算用掉', '其中固定支出', '浮動收支', '生活花費', '每 30 天', '對帳', '總資產變化', '每 30 天', '比前一期', '備註'].map(h => el('th', { text: h })))]),
+          el('thead', {}, [el('tr', {}, ['期間', '天數', '推算支出', '其中固定支出', '浮動收支', '生活花費', '每 30 天', '對帳', '總資產變化', '每 30 天', '比前一期', '備註'].map(h => el('th', { text: h })))]),
           el('tbody', {}, list.map(x => {
             const pt = assets.find(a => a.date === x.to) || {};
             const per30 = (cents) => (x.days > 0 ? Math.round(cents * 30 / x.days) : null);
             return el('tr', {}, [el('td', { text: `${x.from} → ${x.to}` }), el('td', { class: 'mono', text: String(x.days) }),
-              el('td', { class: 'mono', text: outflowText(x.total.outflowCents) }),
+              el('td', { class: 'mono', text: outflowText(x.total.spentCents) }),
               el('td', { class: 'mono', text: Money.formatTWD(x.total.fixedOutCents) }),
               el('td', { class: 'mono', text: x.total.floatingInCents || x.total.floatingOutCents ? `+${Money.formatTWD(x.total.floatingInCents)}／−${Money.formatTWD(x.total.floatingOutCents)}` : '—' }),
               el('td', { class: 'mono', text: outflowText(x.total.livingCents) }),
@@ -2615,17 +2628,17 @@ const App = (() => {
             el('label', { class: 'field' }, [document.createTextNode('平均範圍 '), el('select', { onchange: (ev) => { periodWindow = Number(ev.target.value); renderSnapshots(); } },
               [[2, '最近 2 期'], [3, '最近 3 期'], [6, '最近 6 期'], [0, '全部累計']].map(([v, t]) => el('option', { value: String(v), text: t, selected: periodWindow === v ? 'selected' : undefined })))]),
             el('p', { class: 'notice', text: `${roll.from} → ${roll.to}，共 ${roll.periods} 期、${roll.days} 天，每 30 天平均：` }),
-            el('p', { class: 'mono big', text: `用掉 ${outflowText(roll.outflowPer30Cents)}` }),
+            el('p', { class: 'mono big', text: `支出 ${outflowText(roll.outflowPer30Cents)}` }),
             el('p', { class: 'notice', text: `固定支出 ${Money.formatTWD(roll.fixedPer30Cents)}` }),
             el('p', { class: 'notice', text: `＋生活花費 ${outflowText(roll.livingPer30Cents)}` }),
-            roll.adjustPer30Cents ? el('p', { class: 'notice', text: `＋浮動收支／轉帳／不計入帳戶調整 ${outflowText(roll.adjustPer30Cents)}（讓三項加起來等於用掉）` }) : null,
+            roll.adjustPer30Cents ? el('p', { class: 'notice', text: `＋浮動收支／轉帳／不計入帳戶調整 ${outflowText(roll.adjustPer30Cents)}（讓三項加起來等於支出）` }) : null,
             el('p', { class: 'notice', text: roll.assetChangePer30Cents === null ? '總資產變化資料不足' : `總資產每 30 天變化 ${Money.formatTWD(roll.assetChangePer30Cents)}` }),
             roll.unrecordedCents ? el('p', { class: 'notice neg', text: `這段各期合計 ${Money.formatTWD(roll.unrecordedCents)} 對不上帳` }) : null
           ]) : null;
           return [rollView, el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-each' }, [el('summary', { text: `逐期明細（${periods.length} 期）` }), periodLines(periodSplit.recent), ...periodSplit.older.map(g => el('details', { class: 'compact-settings', 'data-collapse-id': `periods-older-${g.ym}` }, [el('summary', { text: `${g.ym}（${g.rows.length} 期）` }), periodLines(g.rows)])), el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-full-table' }, [el('summary', { text: '完整欄位表' }), periodTable(periods)])])];
         })(),
         foldNotes('recon-formula-how', '生活花費怎麼算', [
-          '生活花費＝推算用掉－固定支出＋浮動收入－浮動支出。',
+          '生活花費＝推算支出－固定支出－浮動支出。',
           '固定支出依排程，非月繳只算繳款月。',
           '浮動收支另列，不算生活花費。'
         ]),
