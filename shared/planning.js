@@ -82,11 +82,23 @@ const Planning = (() => {
     const realized = new Set((entries || []).filter(e => e.recurringFlowId && e.status === 'realized').map(e => e.id));
     return Money.flowEvents(items, from, to).filter(ev => ev.type === type && !realized.has(ev.id));
   };
-  // 登記日所在月份的固定項目排程（複選「對應固定項目」用）；日期不合法就回空陣列
-  const flowEventsOfMonth = (events, date) => {
-    const ym = String(date || '').slice(0, 7);
-    return /^\d{4}-\d{2}$/.test(ym) ? (events || []).filter(ev => String(ev.date).slice(0, 7) === ym) : [];
-  };
+  // 固定收支的實際金額：已入帳、掛在固定項目上的帳目（id 尾碼是期別，付款日可以落在別的月份），取最近 limit 期。
+  //   金額是「每次實際收付」（含手續費）；suggest 把它換回固定項目的每月金額，換不回去的（租屋、貸款、
+  //   非月薪或代扣勞健保的收入是算出來的）回 null，只供對照
+  const recurringActuals = ({ entries, items = [], limit = 12 }) => items.filter(f => f.type === 'expense' || f.type === 'income').map((item) => {
+    const periods = (entries || []).filter(e => e.recurringFlowId === item.id && e.status === 'realized' && e.type === item.type && !String(e.id).includes('-subsidy-'))
+      .map(e => ({ ym: (/-(\d{4}-\d{2})$/.exec(String(e.id)) || [])[1] || String(e.date).slice(0, 7), cents: Math.abs(Money.entryTWDCents(e) ?? 0) }))
+      .filter(p => p.cents > 0).sort((a, b) => b.ym.localeCompare(a.ym)).slice(0, limit);
+    if (!periods.length) return null;
+    const amounts = periods.map(p => p.cents);
+    const avgCents = mean(amounts);
+    const medianCents = median(amounts);
+    const isExpense = item.type === 'expense';
+    const computed = Boolean(item.housingCalc || item.systemManaged || (!isExpense && ((item.payBasis && item.payBasis !== 'monthly') || item.applyInsurance)));
+    const currentCents = item.housingCalc ? null : (isExpense ? Money.flowPerPaymentCents(item) : item.netCents || 0);
+    const suggest = cents => (computed ? null : Money.flowMonthlyFromPaymentCents(item, cents));
+    return { item, count: periods.length, latest: periods[0], avgCents, medianCents, currentCents, avgAmountCents: suggest(avgCents), medianAmountCents: suggest(medianCents) };
+  }).filter(Boolean);
   // Floating cash flows (entry.floating) in [from, to); omit from/to for all time. Only realized entries count.
   //   rows: per type+nature, largest first; outCents is a positive magnitude; netCents = in − out
   const floatingSummary = (entries, from = '', to = '9999-12-31') => {
@@ -131,12 +143,15 @@ const Planning = (() => {
     const verdicts = accounts.map(a => [a.id, why(a)]);
     return { ids: new Set(verdicts.filter(([, v]) => v[0]).map(([id]) => id)), auto: true, reasons: Object.fromEntries(verdicts.map(([id, v]) => [id, v[1]])) };
   };
+  const mean = (list) => (list.length ? Math.round(list.reduce((a, b) => a + b, 0) / list.length) : null);
   const median = (list) => {
     if (!list.length) return null;
     const sorted = [...list].sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
   };
+  // 收入估計取平均與中位數較低者
+  const conservativeIncome = (list) => Math.min(mean(list), median(list));
   // 已結束的完整發薪週期（新的在前）：只算開始記帳之後的週期，不然記帳前的空白週期會被當成「沒花錢、沒收入」
   const pastCycles = ({ entries, payday, today, count }) => {
     const started = entries.filter(e => e.status !== 'projected' && e.type !== 'wishlist' && e.date).map(e => e.date).sort()[0];
@@ -892,7 +907,7 @@ const Planning = (() => {
     const incomeReal = incomes.length >= PLANNING_RULES.basisMinCycles;
     const livingReal = spends.length >= PLANNING_RULES.basisMinCycles;
     const incomeCents = incomeReal
-      ? Math.min(Math.round(incomes.reduce((a, b) => a + b, 0) / incomes.length), Math.round(median(incomes)))
+      ? conservativeIncome(incomes)
       : Math.max(0, plannedIncomeCents || 0);
     const livingCents = livingReal ? Math.max(fixed, Math.round(median(spends))) - fixed : Math.max(0, plannedLivingCents || 0);
     return { ready: incomeReal && livingReal, incomeReal, livingReal, cycles: Math.min(incomes.length, spends.length), incomeCycles: incomes.length, incomeCents, livingCents };
@@ -914,7 +929,7 @@ const Planning = (() => {
       const prior = list.slice(i + 1, i + 1 + cycles);
       if (prior.length < PLANNING_RULES.rollingMinCycles) break;
       const incomes = prior.map(r => r.incomeCents);
-      const predicted = Math.max(0, Math.min(Math.round(incomes.reduce((a, b) => a + b, 0) / incomes.length), Math.round(median(incomes))) - Math.round(median(prior.map(r => r.expenseCents))));
+      const predicted = Math.max(0, conservativeIncome(incomes) - median(prior.map(r => r.expenseCents)));
       const actual = Math.max(0, list[i].savedCents);
       tested += 1; if (actual >= predicted) hits += 1; errorCents += actual - predicted;
     }
@@ -1015,5 +1030,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, flowEventsOfMonth, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, recurringActuals, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
