@@ -48,7 +48,7 @@ const Snapshots = (() => {
     // 所以直接依帳目本身計入、不看排程事件；只有金額無法換算（缺匯率）或為 0 時才退回排程金額。
     const actuals = [];
     for (const e of entries || []) {
-      if (!e.recurringFlowId || e.status !== 'realized' || !e.account || (e.type !== 'expense' && e.type !== 'income')) continue;
+      if (!e.recurringFlowId || e.status !== 'realized' || (e.type !== 'expense' && e.type !== 'income')) continue;
       const cents = Money.entryTWDCents(e);
       if (Number.isInteger(cents) && cents !== 0) actuals.push({ e, cents });
     }
@@ -63,8 +63,9 @@ const Snapshots = (() => {
     }
     for (const { e, cents } of actuals) {
       if (!(e.date > from && e.date <= to)) continue;
-      if (e.type === 'income') add(e.account, 'inCents', Math.abs(cents));
-      else add(e.account, 'fixedOutCents', Math.abs(cents));
+      const key = e.account || UNASSIGNED; // 沒選帳戶的實際入帳仍用實際金額與日期
+      if (e.type === 'income') add(key, 'inCents', Math.abs(cents));
+      else add(key, 'fixedOutCents', Math.abs(cents));
     }
     return out;
   };
@@ -156,9 +157,11 @@ const Snapshots = (() => {
         let floatingInCents = 0, floatingOutCents = 0, manualInCents = 0, transferOutCents = 0, noRate = 0;
         const recorded = [];
         for (const e of entries) {
-          if (e.status === 'projected' || e.recurringFlowId || matched.has(e.id) || !(e.date > a.date && e.date <= b.date)) continue;
-          if (e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
+          if (e.status === 'projected' || !(e.date > a.date && e.date <= b.date)) continue;
+          // 缺匯率的帳目（含固定收支的實際入帳）一律提示，不能靜默改用排程金額
           if (e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
+          if (e.recurringFlowId || matched.has(e.id)) continue;
+          if (e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
           for (const [id, cents] of Money.entryDeltas(e)) {
             if (resid.has(id)) resid.set(id, resid.get(id) - cents);
             if (!all.has(id)) continue;
@@ -384,7 +387,7 @@ const Snapshots = (() => {
       case 'unassignedFixed': return { mark: '？', text: `有 ${abs} 的固定支出沒指定帳戶`, fix: '已計入固定支出並從生活花費扣掉；到固定項目指定帳戶，各帳戶推算才準' };
       case 'unassignedIncome': return { mark: '？', text: `有 ${abs} 的收入或儲蓄入帳沒指定帳戶`, fix: '沒算進任何帳戶，可能讓某帳戶看起來多出；到固定項目指定帳戶' };
       case 'fixedNotCounted': return { mark: '？', text: `${n} 的固定支出 ${abs} 沒算到（這次沒填它的餘額）`, fix: '補填這個帳戶的餘額，固定支出與生活花費才完整' };
-      case 'noRate': return { mark: '？', text: `${i.count} 筆外幣帳目缺匯率，已略過`, fix: '到帳本補「當下匯率」' };
+      case 'noRate': return { mark: '？', text: `${i.count} 筆外幣帳目缺匯率，沒有算進實際金額`, fix: '到帳本補「當下匯率」' };
       case 'outOfScope': return { mark: '—', text: `${n} 變動 ${fmt(i.cents)}，不計入生活花費`, fix: '不影響生活費；要計入就到首頁勾選該帳戶' };
       default: return null;
     }

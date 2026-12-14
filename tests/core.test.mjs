@@ -3077,3 +3077,29 @@ test('核對表單只經 Snapshots.formState／buildRecord 讀寫紀錄', () => 
   assert.match(src, /Snapshots\.buildRecord\(/);
   assert.ok(!/const next = \{ id: same\?\.id/.test(src), '紀錄不得在畫面層自己組');
 });
+
+test('核對：固定收支實際入帳沒選帳戶，仍用實際金額（含同一固定項目的額外收入）', () => {
+  const snaps = [
+    { id: 'a', date: '2026-01-01', balances: { main: 1000000 } },
+    { id: 'b', date: '2026-02-01', balances: { main: 1000000 } }
+  ];
+  const flows = [{ id: 'pay', type: 'income', netCents: 3000000, dayOfMonth: 5 }, { id: 'rent', type: 'expense', grossCents: 800000, dayOfMonth: 5 }];
+  const real = (id, flow, type, cents) => ({ id, recurringFlowId: flow, date: '2026-01-07', type, account: '', currency: 'TWD', rateToTWD: 1, amountCents: cents, status: 'realized' });
+  const [p] = Snap.periods(snaps, flows, [
+    real('recurring-pay-2026-01', 'pay', 'income', 3500000),
+    real('recurring-pay-extra1-2026-01', 'pay', 'income', 200000),
+    real('recurring-rent-2026-01', 'rent', 'expense', -900000)
+  ]);
+  assert.equal(p.total.fixedOutCents, 900000);
+  assert.equal(p.total.issues.find(i => i.code === 'unassignedIncome').cents, 3700000);
+});
+
+test('核對：固定收支實際入帳缺匯率，期間提示缺匯率而不是靜默改用排程金額', () => {
+  const snaps = [
+    { id: 'a', date: '2026-01-01', balances: { main: 1000000 } },
+    { id: 'b', date: '2026-02-01', balances: { main: 200000 } }
+  ];
+  const flows = [{ id: 'rent', type: 'expense', grossCents: 800000, dayOfMonth: 5, accountId: 'main' }];
+  const [p] = Snap.periods(snaps, flows, [{ id: 'recurring-rent-2026-01', recurringFlowId: 'rent', date: '2026-01-05', type: 'expense', account: 'main', currency: 'USD', amountCents: -30000, status: 'realized' }]);
+  assert.equal(p.total.issues.find(i => i.code === 'noRate')?.count, 1);
+});
