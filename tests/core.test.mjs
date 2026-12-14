@@ -3241,3 +3241,30 @@ test('FIRE 算式：資產已足夠的那行有換行，不與下一行黏在一
   s.totalSavedCents = 100000000000; s.linkLedger = false;
   assert.match(api.Money.calcScenario(s, c).formulaText, /無需額外月薪\n/);
 });
+
+test('畫面層不做金額加總與帳戶餘額推算：只呼叫 Planning／Money', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  const sums = src.split('\n').filter(line => /\.reduce\(/.test(line) && !/levelRank/.test(line));
+  assert.deepEqual(sums, [], '加總放 shared/planning.js');
+  assert.ok(!/[Cc]ents[^\n=;]*[-+]=/.test(src), '金額累加放 shared/planning.js');
+  assert.ok(!/Money\.entryDeltas\(/.test(src), '帳目對餘額的影響只在計算層解讀');
+});
+
+test('帳戶餘額：核對值＋核對日之後已入帳的帳目；本期開始餘額把本期轉帳推回去', () => {
+  const tx = (date, extra) => ({ date, currency: 'TWD', rateToTWD: 1, status: 'realized', ...extra });
+  const profiles = [{ id: 'a', initialBalanceCents: 1000 }, { id: 'b', initialBalanceCents: 50000 }];
+  const snapshots = [{ date: '2026-03-10', balances: { a: 90000 } }, { date: '2026-04-30', balances: { a: 1 } }];
+  const entries = [
+    tx('2026-03-10', { type: 'expense', account: 'a', amountCents: -100 }),
+    tx('2026-03-11', { type: 'expense', account: 'a', amountCents: -200 }),
+    tx('2026-03-12', { type: 'transfer', fromAccount: 'b', toAccount: 'a', amountCents: 3000 }),
+    tx('2026-03-13', { type: 'expense', account: 'a', amountCents: -700, status: 'projected' })
+  ];
+  const balances = api.Planning.accountBalances({ profiles, entries, snapshots, today: '2026-03-20' });
+  assert.deepEqual(plain(balances), { a: 92800, b: 47000 });
+  assert.equal(api.Planning.accountBalances({ profiles, entries, snapshots, today: '2026-03-20', includeProjected: true }).a, 92100);
+  const cycle = { start: '2026-03-05', today: '2026-03-20', next: '2026-04-05' };
+  const at = (accountId, withFlows) => api.Planning.balanceAtCycleStart({ accountId, cycle, balances, entries, snapshots, withFlows });
+  assert.equal(at('a', false), 89800);
+  assert.equal(at('b', false), 50000);
+});
