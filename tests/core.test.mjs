@@ -2919,3 +2919,26 @@ test('生活費建議的「付得起」收入走實收優先的 livingIncomeCent
   assert.doesNotMatch(src, /livingGuide\(\{[^\n]*incomeCents: health\.incomeCents/);
   assert.match(src, /health\.savingsBasis\?\.incomeCents \?\? health\.incomeCents/);
 });
+
+test('核對月收支：手記收入算進收入與支出，收入−支出＋轉帳淨額＝帳戶變動', () => {
+  const snaps = [
+    { id: 'a', date: '2026-12-01', balances: { main: 1000000 } },
+    { id: 'b', date: '2026-12-13', balances: { main: 1200000 } },
+    { id: 'c', date: '2026-12-14', balances: { main: 1150000 } }
+  ];
+  const entries = [{ id: 'e', date: '2026-12-10', type: 'income', account: 'main', amountCents: 500000, currency: 'TWD', status: 'realized' }];
+  const list = Snap.periods(snaps, [], entries);
+  const early = list[1].total;
+  assert.equal(early.incomeCents, 500000);
+  assert.equal(early.spentCents, 300000);
+  assert.equal(early.incomeCents - early.spentCents + early.transferCents, early.changeCents);
+  const m = Snap.monthSummary(list, '2026-12');
+  assert.deepEqual([m.incomeCents, m.spentCents, m.netCents, m.from, m.to], [500000, 350000, 150000, '2026-12-01', '2026-12-14']);
+  assert.equal(Snap.monthSummary(list, '2026-11'), null);
+});
+
+test('核對頁支出一律顯示 spentCents，並提供月收支', () => {
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.ok(/Snapshots\.monthSummary\(/.test(src), '要有月收支');
+  assert.ok(!/outflowText\([^)]*\.outflowCents\)/.test(src), '畫面支出不可用不含手記收入的 outflowCents');
+});
