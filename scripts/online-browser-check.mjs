@@ -491,6 +491,27 @@ try {
     while (picks()[0].value) set(picks()[0], '');
     return { n, onlyMonth, start, grown, locked, free: !box.querySelector('input[type=number]').disabled }; })()`);
   check('fixed items are chosen from dropdowns: date month only, second pick locks the amount, clearing frees it', multiPick.n >= 2 && multiPick.start === 1 && multiPick.grown >= 2 && multiPick.onlyMonth && multiPick.free && multiPick.locked, JSON.stringify(multiPick));
+  // an income item stays offered after it was recorded, so a second source adds its own entry
+  await go(`${base}/README.md`);
+  await evaluate(`(() => { const ws = JSON.parse(localStorage.getItem('finance-tools.workspace.v1'));
+    ws.config.recurringCashFlows.push({ id: 'pick-pay', name: 'pick-pay', type: 'income', amountCents: 500000, dayOfMonth: 8, accountId: 'acc-card', active: true });
+    localStorage.setItem('finance-tools.workspace.v1', JSON.stringify(ws)); return true; })()`);
+  await go(`${base}/index.html`);
+  const recordIncome = (yuan) => evaluate(`(() => { document.querySelector('[data-tab=ledger]').click(); const box = document.querySelector('#floating-view');
+    const set = (x, v) => { x.value = v; x.dispatchEvent(new Event('change', { bubbles: true })); };
+    set(box.querySelector('select[aria-label=浮動收支類型]'), 'income'); set(box.querySelector('input[type=date]'), '${ymBack(1)}-15');
+    const sel = box.querySelector('.flow-picks select'), option = [...sel.options].find(o => o.textContent.includes('pick-pay'));
+    if (!option) return { offered: false };
+    set(sel, option.value);
+    const amount = box.querySelector('input[type=number]'), prefilled = amount.value;
+    amount.value = '${yuan}';
+    [...box.querySelectorAll('button')].find(b => b.textContent === '新增浮動收支').click();
+    const saved = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries.filter(e => e.recurringFlowId === 'pick-pay' && e.status === 'realized');
+    return { offered: true, label: option.textContent, prefilled, saved: saved.map(e => e.amountCents).sort() }; })()`);
+  const income1 = await recordIncome(5000);
+  await go(`${base}/index.html`);
+  const income2 = await recordIncome(800);
+  check('a recorded income item can be chosen again and adds a second entry', income1.offered && income2.offered && income2.label.includes('已記 1 筆') && income2.prefilled === '' && JSON.stringify(income2.saved) === '[500000,80000]', JSON.stringify({ income1, income2 }));
   await go(`${base}/README.md`);
   await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(beforePick)}); true`);
   await go(`${base}/index.html`);
