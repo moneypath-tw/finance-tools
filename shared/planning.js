@@ -77,18 +77,30 @@ const Planning = (() => {
   };
   // 新增帳目時可對應的固定項目排程（收入或支出）：已確認入帳的不再列出，選了就是那一筆的實際入帳，
   //   id 與排程帳目相同（recurring-<flowId>-<YYYY-MM>），所以排程、核對、本期應扣都只算這一筆，不重複扣
+  //   收入例外：同一項目一期可能有多個來源，記過仍可再選；另給 id（期別仍在尾碼），recorded＝已記筆數
   const linkableFlowEvents = ({ entries, items, from, to, type }) => {
     if (type !== 'expense' && type !== 'income') return [];
     const realized = new Set((entries || []).filter(e => e.recurringFlowId && e.status === 'realized').map(e => e.id));
-    return Money.flowEvents(items, from, to).filter(ev => ev.type === type && !realized.has(ev.id));
+    const events = Money.flowEvents(items, from, to).filter(ev => ev.type === type);
+    if (type === 'expense') return events.filter(ev => !realized.has(ev.id));
+    const taken = new Set((entries || []).map(e => e.id));
+    return events.map((ev) => {
+      if (!realized.has(ev.id)) return ev;
+      const idOf = n => ev.id.replace(/-(\d{4}-\d{2})$/, `-extra${n}-$1`);
+      let n = 2;
+      while (taken.has(idOf(n))) n += 1;
+      return { ...ev, id: idOf(n), recorded: n - 1 };
+    });
   };
   // 固定收支的實際金額：已入帳、掛在固定項目上的帳目（id 尾碼是期別，付款日可以落在別的月份），取最近 limit 期。
-  //   金額是「每次實際收付」（含手續費）；suggest 把它換回固定項目的每月金額，換不回去的（租屋、貸款、
+  //   金額是「每期實際收付」（含手續費，同一期多筆加總）；suggest 把它換回固定項目的每月金額，換不回去的（租屋、貸款、
   //   非月薪或代扣勞健保的收入是算出來的）回 null，只供對照
   const recurringActuals = ({ entries, items = [], limit = 12 }) => items.filter(f => f.type === 'expense' || f.type === 'income').map((item) => {
-    const periods = (entries || []).filter(e => e.recurringFlowId === item.id && e.status === 'realized' && e.type === item.type && !String(e.id).includes('-subsidy-'))
+    const byYm = new Map();
+    (entries || []).filter(e => e.recurringFlowId === item.id && e.status === 'realized' && e.type === item.type && !String(e.id).includes('-subsidy-'))
       .map(e => ({ ym: (/-(\d{4}-\d{2})$/.exec(String(e.id)) || [])[1] || String(e.date).slice(0, 7), cents: Math.abs(Money.entryTWDCents(e) ?? 0) }))
-      .filter(p => p.cents > 0).sort((a, b) => b.ym.localeCompare(a.ym)).slice(0, limit);
+      .forEach(p => byYm.set(p.ym, (byYm.get(p.ym) || 0) + p.cents));
+    const periods = [...byYm].map(([ym, cents]) => ({ ym, cents })).filter(p => p.cents > 0).sort((a, b) => b.ym.localeCompare(a.ym)).slice(0, limit);
     if (!periods.length) return null;
     const amounts = periods.map(p => p.cents);
     const avgCents = mean(amounts);

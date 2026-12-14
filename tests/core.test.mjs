@@ -2502,6 +2502,20 @@ test('對應固定項目：已實現的排程帳目不再列為可對應，且�
   assert.equal(P.livingSpendCents([linked], new Set(['main']), '2026-12-01', '2027-01-01'), 0);
 });
 
+test('收入固定項目記過仍可再記一筆（多個來源）；回修金額按期加總', () => {
+  const M = api.Money, P = api.Planning;
+  const items = M.calcRecurringMonthly([{ id: 'job', type: 'income', accountId: 'main', amountCents: 3000000, dayOfMonth: 5 }]).items;
+  const args = { items, type: 'income', from: '2026-12-01', to: '2026-12-31' };
+  const got = entries => P.linkableFlowEvents({ entries, ...args }).map(e => `${e.id}:${e.recorded || 0}`).join();
+  const real = (id, cents) => feeEntry(id, { type: 'income', recurringFlowId: 'job', category: null, amountCents: cents, essential: null });
+  const first = real('recurring-job-2026-12', 3000000), second = real('recurring-job-extra2-2026-12', 500000);
+  assert.equal(got([first]), 'recurring-job-extra2-2026-12:1');
+  assert.equal(got([first, second]), 'recurring-job-extra3-2026-12:2');
+  const row = P.recurringActuals({ entries: [first, second], items })[0];
+  assert.equal(row.count, 1);
+  assert.equal(row.avgCents, 3500000);
+});
+
 test('立即保存：IO 提供 saveNow、頁尾有按鈕並接上', () => {
   assert.match(fs.readFileSync(path.join(root, 'shared/io.js'), 'utf8'), /saveNow/);
   assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="save-now"/);

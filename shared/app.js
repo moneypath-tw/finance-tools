@@ -1645,6 +1645,8 @@ const App = (() => {
       from: ymd(t.getFullYear(), t.getMonth() - 1, 1), to: ymd(t.getFullYear(), t.getMonth() + 2, 0) });
   };
 
+  const flowOptionText = ev => `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）${ev.recorded ? `・已記 ${ev.recorded} 筆，再記一筆` : ''}`;
+
   // ================= 帳本 Tab =================
   const renderLedgerForm = () => {
     ensureCurrentShape();
@@ -1702,7 +1704,7 @@ const App = (() => {
       const t = typeSel.value;
       flowSel.innerHTML = '';
       flowSel.append(el('option', { value: '', text: '不對應（一般帳目）' }));
-      for (const ev of linkableFlowEvents(t)) flowSel.append(el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }));
+      for (const ev of linkableFlowEvents(t)) flowSel.append(el('option', { value: ev.id, text: flowOptionText(ev) }));
       flowField.style.display = t === 'expense' || t === 'income' ? '' : 'none';
     };
     flowSel.addEventListener('change', () => {
@@ -1713,7 +1715,7 @@ const App = (() => {
       currencySel.value = 'TWD';
       rateField.style.display = 'none';
       const fee = ev.type === 'expense' ? Money.flowFeeCents(ev.item) : 0;
-      amountInput.value = String((ev.cents - fee) / 100);
+      amountInput.value = ev.recorded ? '' : String((ev.cents - fee) / 100);
       feeInput.value = fee ? String(fee / 100) : '';
     });
     const editing = ledger.entries.find(e => e.id === editingEntryId) || null;
@@ -2692,7 +2694,7 @@ const App = (() => {
       const one = chosenEvents()[0];
       if (one.accountId && !editing) accSel.value = one.accountId;
       // 已填的金額是實際數字，不用排程金額蓋掉
-      if (!amountInput.value) amountInput.value = String(one.cents / 100);
+      if (!amountInput.value && !one.recorded) amountInput.value = String(one.cents / 100);
     };
     const fillFlows = () => {
       const evs = monthEvents();
@@ -2704,7 +2706,7 @@ const App = (() => {
         const free = evs.filter(ev => ev.id === picked[slot] || !picked.includes(ev.id));
         const sel = el('select', { 'aria-label': `對應固定項目 ${slot + 1}` }, [
           el('option', { value: '', text: slot ? '不再加' : '不對應（一般浮動收支）' }),
-          ...free.map(ev => el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }))
+          ...free.map(ev => el('option', { value: ev.id, text: flowOptionText(ev) }))
         ]);
         sel.value = picked[slot] || '';
         sel.addEventListener('change', () => pickFlow(slot, sel.value));
@@ -2714,7 +2716,7 @@ const App = (() => {
       // 期別與對應清單一律顯示（整組隱藏會讓人以為功能不見了）；沒得選時說明原因
       if (!evs.length) {
         const hasItems = recurringSummary().items.some(item => item.type === typeSel.value);
-        flowList.append(el('p', { class: 'notice', text: hasItems ? '這一期沒有可對應的固定項目（沒有排程，或已經記過實際金額）。' : `沒有${typeSel.value === 'income' ? '收入' : '支出'}類固定項目，請到個人設定新增。` }));
+        if (!hasItems) flowList.append(el('p', { class: 'notice', text: `沒有${typeSel.value === 'income' ? '收入' : '支出'}類固定項目，請到個人設定新增。` }));
       }
     };
     periodInput.addEventListener('change', () => { picked.length = 0; fillFlows(); });
@@ -2747,6 +2749,8 @@ const App = (() => {
       const yuan = chosen.length > 1 ? 0 : Number(amountInput.value);
       // 0.001 passes "> 0" but rounds to 0 cents; an unbound entry never reaches balances or reconcile
       if (chosen.length <= 1 && (!Number.isFinite(yuan) || Money.toCents(yuan) <= 0)) { status.textContent = '請輸入大於 0 的金額。'; return; }
+      // With several picks each takes its scheduled amount, which would repeat one already recorded
+      if (chosen.length > 1 && chosen.some(ev => ev.recorded)) { status.textContent = '已記過的項目請單獨選，填這次實際的金額。'; return; }
       if (!Validation.isValidDate(dateInput.value)) { status.textContent = '請選擇日期。'; return; }
       if (!accSel.value) { status.textContent = '請先在個人設定新增帳戶，浮動收支要綁定帳戶才算得進餘額與核對。'; return; }
       const type = typeSel.value;
