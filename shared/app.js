@@ -2473,8 +2473,8 @@ const App = (() => {
         el('thead', {}, [el('tr', {}, [el('th', { text: '帳戶' }), el('th', { text: '上次' }), el('th', { text: '這次餘額（元）' })])]),
         el('tbody', {}, accounts.map(a => {
           inputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono' });
-          // 以前沒填過的帳戶：可填它一開始有多少，沒填就以 0 計（推算在 Snapshots.periods）。第一次核對沒有「上一期」，不用填
-          openingInputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', placeholder: '空白＝0（從別處轉入）' });
+          // 以前沒填過的帳戶：可填它一開始有多少，沒填就不計入該期（推算在 Snapshots.periods）。第一次核對沒有「上一期」，不用填
+          openingInputs[a.id] = el('input', { type: 'number', step: '1', class: 'mono', placeholder: '新開戶填 0；空白不計' });
           openingBoxes[a.id] = el('div', {}, [el('small', { text: '期初餘額（選填）' }), openingInputs[a.id]]);
           prevCells[a.id] = el('td', { class: 'mono' });
           // 有固定扣款的帳戶才有下限（Planning.accountFloors）；填的餘額低於下限只標紅提醒，不擋儲存
@@ -2601,7 +2601,7 @@ const App = (() => {
           '記帳的互轉（含轉到不計入帳戶）不算花費；一減一增會自動推算記入。',
           '沒記、也配不出另一邊的互轉，會讓個別帳戶一邊多花、一邊多存；加總不受影響。',
           '沒記的利息、退款、收入會讓支出偏低，甚至變成「多出」。',
-          '第一次核對的新帳戶可填期初餘額；沒填以 0 計。這次或上次沒填的帳戶不計入。',
+          '新帳戶沒填期初就不計入。漏填的帳戶，下次填了會銜接。',
           '支出、收入只算計入的帳戶。支出＝固定＋浮動＋生活。原因見下方。'
         ]),
         (() => {
@@ -2614,7 +2614,7 @@ const App = (() => {
         })(),
         el('details', {}, [el('summary', { text: '各帳戶明細（已扣掉有記帳的轉帳；沒記又配不出的互轉仍僅供參考）' }), el('div', { class: 'table-scroll' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, ['帳戶', '期初', '收入', '轉帳', '期末', '推算支出'].map(h => el('th', { text: h })))]),
-          el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: `${nameOf(a.id)}${a.inScope ? '' : '（不計入）'}${a.isNew ? '（新帳戶，期初以 0 計；可在核對補填）' : ''}` }),
+          el('tbody', {}, p.accounts.map(a => el('tr', {}, [el('td', { text: `${nameOf(a.id)}${a.inScope ? '' : '（不計入）'}${a.bridged ? `（從 ${a.since} 銜接）` : ''}` }),
             ...[a.startCents, a.incomeCents, a.transferCents, a.endCents].map(v => el('td', { class: 'mono', text: Money.formatTWD(v) })),
             el('td', { class: 'mono', text: outflowText(a.spentCents) })])))
         ])])]),

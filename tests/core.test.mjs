@@ -690,7 +690,8 @@ test('核對：推算流出 = 期初 + 應存入 − 期末；互轉不記錄時
   const [p] = Snap.periods(snaps, flows);
   assert.equal(p.days, 31);
   const main = p.accounts.find(a => a.id === 'main'), save = p.accounts.find(a => a.id === 'save');
-  assert.equal(main.inCents, 4000000);           // 收入 50,000 − 轉出儲蓄 10,000
+  assert.equal(main.inCents, 5000000);           // 收入只算收入
+  assert.equal(main.savingCents, -1000000);      // 轉出儲蓄另列，不沖減收入
   assert.equal(main.outflowCents, 100000 + 4000000 - 2900000);
   assert.equal(save.outflowCents, 0);
   assert.equal(p.total.fixedOutCents, 800000);
@@ -723,6 +724,56 @@ test('核對：固定支出沒手記也由排程計入；手記同金額只算�
   assert.equal(Snap.explainIssue({ code: 'unassignedFixed', cents: -1 }, String, id => id).who, '—');
 });
 
+test('核對：新帳戶沒填期初就整期不計入並提示，不當 0', () => {
+  const snaps = [
+    { id: 'a', date: '2026-01-01', balances: { x: 1000000 } },
+    { id: 'b', date: '2026-01-31', balances: { x: 900000, y: 5000000 } },
+    { id: 'c', date: '2026-03-02', balances: { x: 900000, y: 4000000 } }
+  ];
+  const [second, first] = Snap.periods(snaps, [], []);
+  assert.deepEqual([...first.accounts.map(a => a.id)], ['x']);
+  assert.equal(first.total.spentCents, 100000, '沒填期初的帳戶不得讓總額變成多出');
+  assert.equal(first.total.issues.find(i => i.code === 'newAccount').accountId, 'y');
+  assert.equal(second.total.spentCents, 1000000, '下一期起照常計入');
+});
+
+test('核對：某次漏填的帳戶用上次已知餘額銜接，中間的金流不丟掉並標示', () => {
+  const snaps = [
+    { id: 'a', date: '2026-01-01', balances: { x: 1000000, y: 2000000 } },
+    { id: 'b', date: '2026-02-01', balances: { x: 700000 } },
+    { id: 'c', date: '2026-03-01', balances: { x: 700000, y: 2100000 } }
+  ];
+  const flows = [{ id: 'pay', type: 'income', accountId: 'y', netCents: 500000, dayOfMonth: 10 }];
+  const entries = [{ id: 't', date: '2026-01-15', type: 'transfer', fromAccount: 'x', toAccount: 'y', amountCents: 300000, currency: 'TWD', rateToTWD: 1, status: 'posted' }];
+  const [second, first] = Snap.periods(snaps, flows, entries);
+  assert.equal(first.total.spentCents, 0, '轉給漏填帳戶不是支出');
+  assert.equal(first.total.issues.find(i => i.code === 'skippedAccount').accountId, 'y');
+  assert.equal(first.total.issues.find(i => i.code === 'incomeNotCounted').cents, 500000);
+  const y = second.accounts.find(a => a.id === 'y');
+  assert.equal(y.startCents, 2000000);
+  assert.equal(y.incomeCents, 1000000, '漏掉那期的收入併到這期');
+  assert.equal(y.transferCents, 300000);
+  assert.equal(y.spentCents, 1200000);
+  assert.equal(second.total.issues.find(i => i.code === 'bridged').since, '2026-01-01');
+  assert.equal(first.total.spentCents + second.total.spentCents, 3000000 + 1000000 - 2800000, '各期加總＝整段期初＋收入－期末');
+});
+
+test('核對：儲蓄是帳戶間轉帳不是收入；缺一邊帳戶就不推算並提示', () => {
+  const snaps = [
+    { id: 'a', date: '2026-01-01', balances: { main: 100000, save: 0 } },
+    { id: 'b', date: '2026-02-01', balances: { main: 4100000, save: 1000000 } }
+  ];
+  const pay = { type: 'income', accountId: 'main', netCents: 5000000, dayOfMonth: 1 };
+  const both = Snap.periods(snaps, [pay, { type: 'saving', fromAccountId: 'main', accountId: 'save', grossCents: 1000000, dayOfMonth: 5 }], [], new Set(['main']))[0].total;
+  assert.equal(both.incomeCents, 5000000, '存到不計入的帳戶不能讓收入變少');
+  assert.equal(both.transferCents, -1000000);
+  assert.equal(both.spentCents, 0);
+  const oneSide = Snap.periods(snaps, [pay, { type: 'saving', fromAccountId: 'main', grossCents: 1000000, dayOfMonth: 5 }], [])[0].total;
+  assert.equal(oneSide.incomeCents, 5000000, '沒指定轉入帳戶的儲蓄不影響收入');
+  assert.equal(oneSide.spentCents, 0);
+  assert.equal(oneSide.issues.find(i => i.code === 'savingOneSide').cents, 1000000);
+});
+
 test('核對：最新期間在前，負值代表多出，每 30 天換算', () => {
   const snaps = [
     { id: 'a', date: '2026-01-01', balances: { x: 0 } },
@@ -735,8 +786,7 @@ test('核對：最新期間在前，負值代表多出，每 30 天換算', () =
   assert.equal(ps[0].total.outflowPer30Cents, 60000);
 });
 
-test('核對：新帳戶期初以 0 計入，以前填過但漏填的帳戶不計；格式檢查擋下重複日期與非整數', () => {
-  // 開新帳戶 y 並從 x 轉入 30,000：x 看起來用掉 30,000，y 期初 0 抵銷，加總不變
+test('核對：沒期初的新帳戶下一期才計入，漏填的帳戶下次銜接；格式檢查擋下重複日期與非整數', () => {
   const ps = Snap.periods([
     { id: 'a', date: '2026-01-01', balances: { x: 5000000 } },
     { id: 'b', date: '2026-01-02', balances: { x: 2000000, y: 3000000 } },
@@ -744,11 +794,11 @@ test('核對：新帳戶期初以 0 計入，以前填過但漏填的帳戶不�
     { id: 'd', date: '2026-01-04', balances: { x: 2000000, y: 3000000 } }
   ], []);
   const first = ps[2];
-  assert.deepEqual([...first.accounts.map(a => [a.id, a.isNew, a.startCents])], [['x', false, 5000000], ['y', true, 0]]);
-  assert.equal(first.total.outflowCents, 0);
-  // x 在 c 漏填：c→d 期初不明，不當成新帳戶
+  assert.deepEqual([...first.accounts.map(a => a.id)], ['x']);
+  assert.equal(first.total.outflowCents, 3000000);
+  // x 在 c 漏填：b→c 不含 x，c→d 用 b 的餘額銜接
   assert.deepEqual([...ps[1].accounts.map(a => a.id)], ['y']);
-  assert.deepEqual([...ps[0].accounts.map(a => a.id)], ['y']);
+  assert.deepEqual([...ps[0].accounts.map(a => [a.id, a.bridged, a.startCents])], [['x', true, 2000000], ['y', false, 3000000]]);
   assert.equal(Snap.validate(undefined).length, 0);
   assert.ok(Snap.validate([{ id: 'a', date: '2026-01-01', balances: { x: 1.5 } }]).length);
   assert.ok(Snap.validate([{ id: 'a', date: '2026-01-01', balances: {} }, { id: 'b', date: '2026-01-01', balances: {} }]).length);
@@ -2522,15 +2572,15 @@ test('立即保存：IO 提供 saveNow、頁尾有按鈕並接上', () => {
   assert.match(fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8'), /#save-now'\)\.addEventListener\('click', \(\) => IO\.saveNow\(\)\)/);
 });
 
-test('核對：新帳戶填了期初餘額就照填的算（本來就有的錢不被當成多出來），沒填維持以 0 計；期初格式被驗證', () => {
+test('核對：新帳戶填了期初餘額就照填的算，沒填就不計入；期初格式被驗證', () => {
   const base = [{ id: 'a', date: '2026-01-01', balances: { x: 5000000 } }];
-  // y 本來就有 10 萬、沒動：填期初 10 萬 → 用掉 0；沒填 → 被當成多出 10 萬
+  // y 本來就有 10 萬、沒動：填期初 10 萬 → 用掉 0；沒填 → 整期不計入
   const withOpening = Snap.periods([...base, { id: 'b', date: '2026-01-31', balances: { x: 5000000, y: 10000000 }, openings: { y: 10000000 } }], []);
   assert.equal(withOpening[0].total.outflowCents, 0);
-  assert.equal(withOpening[0].accounts.find(a => a.id === 'y').isNew, false);
+  assert.equal(withOpening[0].accounts.find(a => a.id === 'y').bridged, false);
   const without = Snap.periods([...base, { id: 'b', date: '2026-01-31', balances: { x: 5000000, y: 10000000 } }], []);
-  assert.equal(without[0].total.outflowCents, -10000000);
-  assert.equal(without[0].accounts.find(a => a.id === 'y').isNew, true);
+  assert.equal(without[0].total.outflowCents, 0);
+  assert.equal(without[0].accounts.find(a => a.id === 'y'), undefined);
   for (const bad of [{ y: 1.5 }, { z: 100 }, null]) {
     assert.ok(Snap.validate([{ id: 'b', date: '2026-01-31', balances: { y: 100 }, openings: bad }]).length, JSON.stringify(bad));
   }
