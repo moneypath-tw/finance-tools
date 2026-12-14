@@ -2830,6 +2830,17 @@ test('負債與收入結構：debtLoad 負債比、信用債務倍數；incomeMi
   assert.equal(none.floatingShare, null);
 });
 
+test('口徑一致：固定收入不再算成浮動；提撥含今天、不含去年同一天', () => {
+  const { Planning } = api;
+  const items = [{ id: 's', type: 'income', name: '薪資', netCents: 3000000, amountCents: 3000000, day: 5, accountId: 'a', active: true }];
+  const income = (id, date, cents, extra = {}) => ({ id, date, type: 'income', account: 'a', currency: 'TWD', rateToTWD: 1, amountCents: cents, status: 'realized', ...extra });
+  const entries = [income('pay', '2026-03-05', 3000000), income('gift', '2026-03-06', 500000, { floating: true, nature: '禮金' }), income('future', '2027-01-01', 900000)];
+  assert.equal(Planning.nonFixedIncomeCents({ entries, items, from: '2026-01-01', to: '2026-12-15' }), 500000);
+  const spend = (date, cents) => ({ date, type: 'expense', floating: true, nature: '旅遊', currency: 'TWD', rateToTWD: 1, amountCents: -cents, status: 'realized' });
+  const p = Planning.irregularProvision({ entries: [spend('2025-12-14', 700000), spend('2026-03-01', 100000), spend('2026-12-14', 200000)], today: '2026-12-14' });
+  assert.equal(p.rows[0].totalCents, 300000);
+});
+
 test('超額與補回工時：surplusOf 只在每個用途都滿額時回未分配；makeupHours 缺口÷時薪進位', () => {
   const { Planning } = api;
   const full = { rows: [{ shortfallCents: 0 }, { shortfallCents: 0 }], unallocatedCents: 500000 };

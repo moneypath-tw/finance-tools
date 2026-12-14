@@ -659,11 +659,7 @@ const App = (() => {
     const wageFlow = recurring.items.find(f => f.type === 'income' && f.active !== false && f.netCents > 0);
     const hourlyNetCents = wageFlow ? Math.round(wageFlow.netCents / (Number(wageFlow.income?.monthlyWorkHours) > 0 ? Number(wageFlow.income.monthlyWorkHours) : PLANNING_RULES.defaultMonthlyWorkHours)) : 0;
     const surplusCents = facts.noData ? 0 : Planning.surplusOf(allocation);
-    const since12 = Money.ymd(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()));
-    const floating12Cents = ledger.entries.reduce((s, e) => {
-      if (e.type !== 'income' || e.recurringFlowId || e.status === 'projected' || !e.date || e.date < since12) return s;
-      return s + Math.max(0, Money.entryTWDCents(e) || 0);
-    }, 0);
+    const floating12Cents = Planning.nonFixedIncomeCents({ entries: ledger.entries, items: recurring.items, ...lastYearRange(Money.ymd(now)) });
     const mix = Planning.incomeMix({ fixedIncomes: recurring.items.filter(f => f.type === 'income' && f.active !== false).map(f => ({ label: f.name || f.kind, monthlyCents: Math.max(0, f.netCents || 0) })), floating12Cents });
     return {
       ...assessed, moneyMap, survival, stress, debt, mix, surplusCents, hourlyNetCents, depositAdvice: Planning.depositRateAdvice({ rows: moneyMap.rows, rates: depositRates() }), rolling, savingsBasis, realistic, backtest, rateUsed: rateDerived, provision, rateRemainderCents, bufferBasis, bufferTopUpCents, fixedSavingOtherCents, legacyMode, incomeCents: plannedIncome, hasRecurringIncome, fixedExpenseCents: fixedExpense, expenses, emergency, emergencyBalanceCents, emergencyGapCents,
@@ -2431,6 +2427,11 @@ const App = (() => {
   let snapshotMessage = '';
   let summaryMonth = null; // 月收支顯示哪個月；null＝最新一期的月份
   const localToday = () => Money.ymd(new Date());
+  // 「近一年」[from, to)：含今天、不含去年同一天與未來；浮動收支合計與收入結構共用
+  function lastYearRange(today) {
+    const [y, m, d] = today.split('-').map(Number);
+    return { from: Money.ymd(new Date(y - 1, m - 1, d + 1)), to: Money.ymd(new Date(y, m - 1, d + 1)) };
+  }
   const renderSnapshots = () => {
     const box = $('#ledger-view');
     if (!box) return;
@@ -2784,8 +2785,7 @@ const App = (() => {
       finish();
     };
     const today = localToday(), monthStart = `${today.slice(0, 7)}-01`;
-    const yearAgo = Money.ymd(new Date(+today.slice(0, 4) - 1, +today.slice(5, 7) - 1, +today.slice(8, 10) + 1));
-    const tomorrow = Money.ymd(new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + 1));
+    const { from: yearAgo, to: tomorrow } = lastYearRange(today);
     const month = Planning.floatingSummary(ledger.entries, monthStart, tomorrow);
     const year = Planning.floatingSummary(ledger.entries, yearAgo, tomorrow);
     const signed = (type, cents) => `${type === 'income' ? '+' : '−'}${Money.formatTWD(cents)}`;
