@@ -2337,7 +2337,7 @@ const App = (() => {
       const cycle = canCycle ? Money.flowPayCycle(flow) : 1;
       return flowCard(flow, [
         el('span', { class: 'flow-name', text: flow.name || (isSaving ? '固定儲蓄' : '固定支出') }),
-        el('span', { class: 'flow-tag', text: isSaving ? `每月轉存 ${flow.dayOfMonth || 1} 日` : `${rentCycleNames[cycle]}扣款 ${flow.dayOfMonth || 1} 日${cycle > 1 ? `・每次 ${Money.formatTWD((flow.amountCents || 0) * cycle)}` : ''}${Money.flowFeeCents(flow) ? `・手續費 ${Money.formatTWD(Money.flowFeeCents(flow))}` : ''}` }),
+        el('span', { class: 'flow-tag', text: isSaving ? `每月轉存 ${flow.dayOfMonth || 1} 日` : `${rentCycleNames[cycle]}扣款 ${flow.dayOfMonth || 1} 日${cycle > 1 ? `・每次 ${Money.formatTWD(Money.flowPerPaymentCents(flow) - Money.flowFeeCents(flow))}` : ''}${Money.flowFeeCents(flow) ? `・手續費 ${Money.formatTWD(Money.flowFeeCents(flow))}` : ''}` }),
         el('span', { class: `flow-amount mono${isSaving ? '' : ' negative'}`, text: flow.active === false ? (flow.repairNote ? '已暫停・待確認' : '未啟用') : `${isSaving ? '' : '－'}${Money.formatTWD(flow.amountCents || 0)}／月` })
       ], [
         el('div', { class: 'toolbar' }, [
@@ -2669,12 +2669,19 @@ const App = (() => {
     const dateInput = el('input', { type: 'date', value: localToday(), 'aria-label': '日期' });
     const amountInput = el('input', { type: 'number', min: '1', step: '1', placeholder: '台幣金額', 'aria-label': '金額（元）' });
     const accSel = el('select', { 'aria-label': '綁定帳戶' }, config.accountProfiles.map(a => el('option', { value: a.id, text: a.name })));
-    // 對應固定項目：可複選登記日所在月份的固定收支，每勾一筆就登記那一筆的實際入帳，同時算已繳款。
+    // 對應固定項目：可複選某一期（預設＝登記日所在月份，可另選：例如 1 月初才付 12 月的帳）的固定收支，
+    // 每勾一筆就登記那一筆的實際入帳，同時算已繳款。日期保留實際付款日
     // 只勾一筆時金額、帳戶可改；勾兩筆以上各用固定項目自己的日期、金額與帳戶
     const picked = new Set();
     const flowList = el('div', { class: 'flow-picks' });
     const flowField = el('div', { class: 'field wide' }, [el('label', { text: '對應固定項目（選用，可複選）' }), flowList]);
-    const monthEvents = () => Planning.flowEventsOfMonth(linkableFlowEvents(typeSel.value), dateInput.value);
+    const periodInput = el('input', { type: 'month', value: localToday().slice(0, 7), 'aria-label': '固定項目期別' });
+    const periodField = el('div', { class: 'field' }, [el('label', { text: '固定項目期別' }), periodInput]);
+    const monthEvents = () => {
+      const [y, m] = periodInput.value.split('-').map(Number);
+      if (!y || !m) return [];
+      return Planning.linkableFlowEvents({ entries: ledger.entries, items: recurringSummary().items, type: typeSel.value, from: `${periodInput.value}-01`, to: Money.ymd(new Date(y, m, 0)) });
+    };
     const chosenEvents = () => monthEvents().filter(ev => picked.has(ev.id));
     const fillFlows = () => {
       const evs = monthEvents();
@@ -2688,16 +2695,20 @@ const App = (() => {
           amountInput.disabled = picked.size > 1;
           if (picked.size !== 1) return;
           const one = chosenEvents()[0];
-          dateInput.value = one.date;
-          if (one.accountId) accSel.value = one.accountId;
-          amountInput.value = String(one.cents / 100);
+          if (one.accountId && !editing) accSel.value = one.accountId;
+          // 已填的金額是實際數字，不用排程金額蓋掉
+          if (!amountInput.value) amountInput.value = String(one.cents / 100);
         });
         flowList.append(el('label', { class: 'flow-pick' }, [box, document.createTextNode(` ${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）`)]));
       }
       amountInput.disabled = picked.size > 1;
-      flowField.style.display = evs.length ? '' : 'none';
+      // 這個類型完全沒有固定項目時，期別與對應清單都不顯示
+      const hasItems = recurringSummary().items.some(item => item.type === typeSel.value);
+      periodField.style.display = flowField.style.display = hasItems ? '' : 'none';
+      if (!evs.length) flowList.append(el('p', { class: 'notice', text: '這一期沒有可對應的固定項目（沒有排程，或已經記過實際金額）。' }));
     };
-    dateInput.addEventListener('change', fillFlows);
+    periodInput.addEventListener('change', () => { picked.clear(); fillFlows(); });
+    dateInput.addEventListener('change', () => { periodInput.value = dateInput.value.slice(0, 7); fillFlows(); });
     typeSel.addEventListener('change', () => { picked.clear(); fillNatures(); fillFlows(); });
     fillNatures();
     fillFlows();
@@ -2714,6 +2725,7 @@ const App = (() => {
       if (![...natureSel.options].some(o => o.value === editing.nature)) natureSel.append(el('option', { value: editing.nature, text: editing.nature }));
       natureSel.value = editing.nature;
       dateInput.value = editing.date;
+      periodInput.value = editing.date.slice(0, 7);
       amountInput.value = String(Math.abs(editing.amountCents) / 100);
       accSel.value = editing.account;
       noteInput.value = editing.note || '';
@@ -2780,11 +2792,40 @@ const App = (() => {
     const year = Planning.floatingSummary(ledger.entries, yearAgo, tomorrow);
     const signed = (type, cents) => `${type === 'income' ? '+' : '−'}${Money.formatTWD(cents)}`;
     const list = ledger.entries.filter(e => e.floating).sort((a, b) => b.date.localeCompare(a.date));
+    const actuals = Planning.recurringActuals({ entries: ledger.entries, items: recurringSummary().items });
+    // 只改使用者按下的那一項；本月預測帳目由重算跟著更新，已入帳的不動
+    const applyActual = (id, cents) => {
+      const flow = config.recurringCashFlows.find(f => f.id === id);
+      if (!flow) return;
+      flow.amountCents = cents;
+      IO.markDirty();
+      renderAll();
+    };
+    const applyButton = (row, label, cents) => el('button', { type: 'button', class: 'btn small', disabled: cents === Math.abs(row.item.amountCents || 0) ? 'disabled' : undefined,
+      text: `改用${label}（每月 ${Money.formatTWD(cents)}）`, onclick: () => applyActual(row.item.id, cents) });
+    const actualsView = actuals.length ? el('div', {}, [
+      el('h4', { text: '固定收支：實際與設定' }),
+      el('p', { class: 'notice', text: '表中是每次實付含手續費（近 12 期）；按鈕是每月金額。' }),
+      el('div', { class: 'table-scroll' }, [el('table', {}, [
+        el('thead', {}, [el('tr', {}, ['固定項目', '期數', '最近一期', '平均', '中位數', '目前設定', '回修'].map(h => el('th', { text: h })))]),
+        el('tbody', {}, actuals.map(row => el('tr', { 'data-flow-id': row.item.id }, [
+          el('td', { text: row.item.name || recurringKinds[row.item.kind] || '固定項目' }),
+          el('td', { class: 'mono', text: String(row.count) }),
+          el('td', { class: 'mono', text: `${row.latest.ym}　${Money.formatTWD(row.latest.cents)}` }),
+          el('td', { class: 'mono', text: Money.formatTWD(row.avgCents) }),
+          el('td', { class: 'mono', text: Money.formatTWD(row.medianCents) }),
+          el('td', { class: 'mono', text: row.currentCents === null ? '依租屋設定' : Money.formatTWD(row.currentCents) }),
+          el('td', {}, row.avgAmountCents === null ? [el('span', { class: 'notice', text: '金額由設定算出，請到個人設定調整' })]
+            : [applyButton(row, '平均', row.avgAmountCents), applyButton(row, '中位數', row.medianAmountCents)])
+        ])))
+      ])])
+    ]) : null;
     // 區塊標題由外層摺疊的 summary 提供（index.html），這裡不再放同名 h3
     put(box,
       foldNotes('ledger-floating-how', '浮動收支怎麼算', ['金額或時間不固定的收支記在這裡，例如接案、旅遊、禮金。', '會算進帳戶餘額與帳戶核對。', '不算每月計畫收入，支出也不算生活花費。', '選了「對應固定項目」，這筆就是該項固定收支的實際入帳，算已繳款，不再算浮動。']),
       el('div', {}, [
         el('div', { class: 'field' }, [el('label', { text: '類型' }), typeSel]),
+        periodField,
         flowField,
         el('div', { class: 'field' }, [el('label', { text: '性質' }), natureSel]),
         el('div', { class: 'field' }, [el('label', { text: '日期' }), dateInput]),
@@ -2796,6 +2837,7 @@ const App = (() => {
         editing ? el('button', { type: 'button', class: 'btn', text: '取消編輯', onclick: cancelEdit }) : null
       ]),
       status,
+      actualsView,
       el('div', { class: 'health-grid' }, [
         el('div', { class: 'summary-block highlight' }, [el('h3', { text: '本月浮動收支' }), el('p', { class: `mono big${month.netCents < 0 ? ' neg' : ''}`, text: Money.formatTWD(month.netCents) }),
           el('p', { class: 'notice', text: `收入 ${Money.formatTWD(month.inCents)}、支出 ${Money.formatTWD(month.outCents)}` })]),

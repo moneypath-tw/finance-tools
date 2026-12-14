@@ -361,14 +361,21 @@ const Money = (() => {
   const flowPayCycle = (flow) => (RENT_CYCLES.includes(Number(flow?.payCycleMonths)) ? Number(flow.payCycleMonths) : 1);
   // 固定支出每次扣款另收的手續費（分，台幣）：只有一般固定支出有；租屋與收入、儲蓄沒有
   const flowFeeCents = (flow) => (flow?.type === 'expense' && !flow.housing ? Math.max(0, Math.round(Number(flow.feeCents) || 0)) : 0);
+  // 每月金額 ↔ 每次實付（含手續費）只在這兩支換算；收入沒有繳款週期
+  const paymentCycle = (flow) => (flow?.type === 'income' ? 1 : flowPayCycle(flow));
+  const flowPerPaymentCents = (flow) => Math.abs(Math.round(Number(flow?.amountCents) || 0)) * paymentCycle(flow) + flowFeeCents(flow);
+  // 反向換算，取整元；實付不高於手續費就回 null
+  const flowMonthlyFromPaymentCents = (flow, paidCents) => {
+    const fee = flowFeeCents(flow);
+    return paidCents > fee ? Math.round((paidCents - fee) / paymentCycle(flow) / 100) * 100 : null;
+  };
   const flowDueInMonth = (flow, ym) => {
-    const monthlyCents = Math.abs(Math.round(Number(flow?.amountCents) || 0));
-    const cycle = flowPayCycle(flow);
-    if (cycle === 1) return monthlyCents + flowFeeCents(flow);
+    const cycle = paymentCycle(flow);
+    if (cycle === 1) return flowPerPaymentCents(flow);
     const s = /^(\d{4})-(\d{2})$/.exec(flow.payStartMonth || ''), m = /^(\d{4})-(\d{2})$/.exec(ym || '');
     if (!s || !m) return 0;
     const diff = ymIndex(+m[1], +m[2]) - ymIndex(+s[1], +s[2]);
-    return diff >= 0 && diff % cycle === 0 ? monthlyCents * cycle + flowFeeCents(flow) : 0;
+    return diff >= 0 && diff % cycle === 0 ? flowPerPaymentCents(flow) : 0;
   };
   // 固定項目預測帳目的補算起點（YYYY-MM）：標記無效就只算本月；標記太舊（存檔異常、裝置時間曾錯）最多回補 maxMonths 個月
   const backfillStartYm = (marker, currentYm, maxMonths) => {
@@ -980,6 +987,6 @@ const Money = (() => {
   const SALARY_GROWTH_WARN_RATE = 0.08;
   return {
     SALARY_GROWTH_WARN_RATE, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, ledgerTotals, sumLedger, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
-    backfillStartYm, getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
+    backfillStartYm, getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowPerPaymentCents, flowMonthlyFromPaymentCents, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
   };
 })();
