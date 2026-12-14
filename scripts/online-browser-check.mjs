@@ -471,16 +471,29 @@ try {
   const edit2 = await editFloat(30000, '');
   check('floating entry edits in place: same id, new amount and note, form back to add mode', edit1.before === '30000' && edit1.n === 1 && edit1.id === floatId && edit1.cents === -2800000 && edit1.note === '改過' && edit1.nature === '旅遊' && edit1.addBack
     && edit2.before === '28000' && edit2.n === 1 && edit2.id === floatId && edit2.cents === -3000000, JSON.stringify({ edit1, edit2 }));
-  // multi-pick of fixed items (2026-12-13): the list shows only the registration month, two ticks lock the single amount box
+  // fixed items are picked from dropdowns (2026-12-14): only the registration month is offered, a second pick locks the single amount box
+  // two expense items for the month, whatever the sample holds, so the second pick really happens
+  const beforePick = await evaluate(`localStorage.getItem('finance-tools.workspace.v1')`);
+  await go(`${base}/README.md`);
+  await evaluate(`(() => { const ws = JSON.parse(localStorage.getItem('finance-tools.workspace.v1'));
+    ws.config.recurringCashFlows.push(...['pick-a', 'pick-b'].map((id, i) => ({ id, name: id, type: 'expense', amountCents: 100000 * (i + 1), dayOfMonth: 8 + i, accountId: 'acc-card', active: true })));
+    localStorage.setItem('finance-tools.workspace.v1', JSON.stringify(ws)); return true; })()`);
+  await go(`${base}/index.html`);
   const multiPick = await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click(); const box = document.querySelector('#floating-view');
     const set = (x, v) => { x.value = v; x.dispatchEvent(new Event('change', { bubbles: true })); };
     set(box.querySelector('select[aria-label=浮動收支類型]'), 'expense'); set(box.querySelector('input[type=date]'), '${ymBack(1)}-15');
-    const boxes = [...box.querySelectorAll('.flow-pick input[type=checkbox]')], months = [...box.querySelectorAll('.flow-pick')].map(x => x.textContent.trim().slice(0, 7));
-    boxes.slice(0, 2).forEach(b => { b.checked = true; b.dispatchEvent(new Event('change', { bubbles: true })); });
+    const picks = () => [...box.querySelectorAll('.flow-picks select')], offered = [...picks()[0].options].slice(1), n = offered.length;
+    const onlyMonth = offered.every(o => o.textContent.startsWith('${ymBack(1)}')), start = picks().length;
+    if (n) set(picks()[0], offered[0].value);
+    const grown = picks().length;
+    if (n > 1) set(picks()[1], picks()[1].options[1].value);
     const locked = box.querySelector('input[type=number]').disabled;
-    boxes.forEach(b => { b.checked = false; b.dispatchEvent(new Event('change', { bubbles: true })); });
-    const cb = boxes[0]?.getBoundingClientRect(); return { small: !cb || (cb.height <= 24 && cb.width <= 24), n: boxes.length, onlyMonth: months.every(m => m === '${ymBack(1)}'), locked, free: !box.querySelector('input[type=number]').disabled }; })()`);
-  check('floating form lists only the date month of fixed items, multi-tick locks the amount, untick frees it', multiPick.n >= 1 && multiPick.small && multiPick.onlyMonth && multiPick.free && (multiPick.n < 2 || multiPick.locked), JSON.stringify(multiPick));
+    while (picks()[0].value) set(picks()[0], '');
+    return { n, onlyMonth, start, grown, locked, free: !box.querySelector('input[type=number]').disabled }; })()`);
+  check('fixed items are chosen from dropdowns: date month only, second pick locks the amount, clearing frees it', multiPick.n >= 2 && multiPick.start === 1 && multiPick.grown >= 2 && multiPick.onlyMonth && multiPick.free && multiPick.locked, JSON.stringify(multiPick));
+  await go(`${base}/README.md`);
+  await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(beforePick)}); true`);
+  await go(`${base}/index.html`);
   const afterFloat = await spendView();
   check('floating expense saved from its own block, listed by nature, and kept out of living spend', floating.e === `expense|旅遊|acc-card|-3000000|${ymBack(1)}-15` && floating.view && afterFloat.slider === '15000' && !afterFloat.button && afterFloat.hint, JSON.stringify({ ...floating, button: afterFloat.button }));
 
@@ -520,7 +533,7 @@ try {
   delete oldSaveConfig.dashboard?.summaryCards;
   const oldSaveLedger = { ...sampleLedger, entries: [...sampleLedger.entries,
     { id: 'legacy-inc', date: `${ymBack(1)}-05`, type: 'income', category: null, account: '華南', amountCents: 3000000, incomeSource: 'salary', essential: null, reimbursable: null },
-    { id: 'legacy-float', date: `${ymBack(1)}-20`, type: 'expense', floating: true, nature: '旅遊', category: null, account: '華南', amountCents: -500000, incomeSource: null, essential: false, reimbursable: false }] };
+    { id: 'legacy-float', date: `${ymBack(1)}-20`, type: 'expense', floating: true, nature: '旅遊', category: null, account: '華南', amountCents: -500000, incomeSource: null, essential: false, reimbursable: false, oneOff: true }] };
   await go(`${base}/README.md`);
   await evaluate(`localStorage.setItem('finance-tools.workspace.v1', ${JSON.stringify(JSON.stringify({ ...envelope, config: oldSaveConfig, ledger: oldSaveLedger }))}); localStorage.removeItem('finance-tools.workspace.rejected'); true`);
   await go(`${base}/index.html`);
@@ -529,14 +542,14 @@ try {
     [...row.querySelectorAll('button')].find(b => b.textContent === '編輯').click();
     const acc = box.querySelector('select[aria-label=綁定帳戶]')?.value;
     box.querySelector('input[type=number]').value = '4500'; [...box.querySelectorAll('button')].find(b => b.textContent === '儲存修改').click();
-    return { row: true, acc }; })()`);
+    return { row: true, acc, oneOffShown: document.body.textContent.includes('一次性大額') }; })()`);
   await go(`${base}/index.html`);
   const legacyAfter = await evaluate(`(() => { const ws = JSON.parse(localStorage.getItem('finance-tools.workspace.v1')); const c = ws.config, by = (id) => ws.ledger.entries.find(e => e.id === id);
     return { rejected: localStorage.getItem('finance-tools.workspace.rejected') !== null, accounts: 'accounts' in c, hua: c.accountProfiles.find(a => a.name === '華南')?.id,
       inc: by('legacy-inc')?.account, float: [by('legacy-float')?.account, by('legacy-float')?.amountCents, by('legacy-float')?.status].join('|'),
       floats: ws.ledger.entries.filter(e => e.id === 'legacy-float').length, cards: (c.dashboard.summaryCards || []).length }; })()`);
   check('legacy save (account names, no summary cards): loads, old floating entry edits and survives reload with account ids',
-    legacyEdit.row && legacyEdit.acc === 'legacy-1' && !legacyAfter.rejected && !legacyAfter.accounts && legacyAfter.hua === 'legacy-1' && legacyAfter.inc === 'legacy-1'
+    legacyEdit.row && legacyEdit.acc === 'legacy-1' && !legacyEdit.oneOffShown && !legacyAfter.rejected && !legacyAfter.accounts && legacyAfter.hua === 'legacy-1' && legacyAfter.inc === 'legacy-1'
     && legacyAfter.float === 'legacy-1|-450000|realized' && legacyAfter.floats === 1 && legacyAfter.cards > 0, JSON.stringify({ legacyEdit, legacyAfter }));
 
   // edit a general ledger entry: same id, saved back in place; untouched blank fields stay blank
