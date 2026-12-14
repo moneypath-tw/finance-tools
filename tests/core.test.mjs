@@ -2227,6 +2227,21 @@ test('各期比較滾動平均按天數加權換成每30天，支出＝固定支
   assert.equal(Snap.rollingAverage([], 3), null);
 });
 
+test('不滿 14 天：卡片、表格、滾動平均、總資產趨勢都不推估每 30 天，只給實際金額', () => {
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { x: 900000 } }, { id: 'b', date: '2026-01-14', balances: { x: 600000 } }];
+  const ps = Snap.periods(snaps, []);
+  assert.equal(ps[0].days, 13);
+  assert.equal(ps[0].total.outflowPer30Cents, null);
+  const assets = Snap.assetSeries(snaps);
+  assert.equal(assets[1].changePer30Cents, null);
+  const r = Snap.rollingAverage(ps, null, assets);
+  assert.deepEqual([r.outflowPer30Cents, r.fixedPer30Cents, r.livingPer30Cents, r.floatingPer30Cents, r.assetChangePer30Cents], [null, null, null, null, null]);
+  assert.deepEqual([r.spentCents, r.livingCents, r.assetChangeCents], [300000, 300000, -300000]);
+  assert.equal(Snap.per30Of(130000, 13), null);
+  assert.equal(Snap.per30Of(140000, 14), 300000);
+  assert.ok(!/\*\s*30\s*\//.test(fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8')), '每 30 天只由 Snapshots.per30Of 換算');
+});
+
 test('月界線照結薪日：25 日發薪時 24 日與 25 日的帳目落在不同週期，首頁實際收支用該週期', () => {
   const entries = [{ date: '2026-03-24', type: 'expense', amountCents: -1000, currency: 'TWD', rateToTWD: 1, status: 'posted' }, { date: '2026-03-25', type: 'expense', amountCents: -2000, currency: 'TWD', rateToTWD: 1, status: 'posted' }];
   const cycles = [api.Planning.payCycle(new Date(2026, 2, 24), 25), api.Planning.payCycle(new Date(2026, 2, 25), 25)];

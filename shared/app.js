@@ -2577,7 +2577,7 @@ const App = (() => {
       const months = [...new Set(periods.map(x => x.to.slice(0, 7)))];
       const month = Snapshots.monthSummary(periods, months.includes(summaryMonth) ? summaryMonth : months[0]);
       // 期間太短就換算每 30 天會把單日花費放大很多，不顯示
-      const per30Text = p.days < 14 ? '期間不到 14 天，不換算每 30 天' : `換算每 30 天 ${outflowText(t.outflowPer30Cents)}`;
+      const per30Text = t.outflowPer30Cents === null ? '期間不到 14 天，不換算每 30 天' : `換算每 30 天 ${outflowText(t.outflowPer30Cents)}`;
       const card = (title, value, note) => el('div', { class: 'summary-block highlight' }, [el('h3', { text: title }), el('p', { class: 'mono big', text: value }), el('p', { class: 'notice', text: note })]);
       put(box,
         el('h3', { text: `${month.ym} 總收支` }),
@@ -2639,7 +2639,7 @@ const App = (() => {
           el('thead', {}, [el('tr', {}, ['期間', '天數', '推算支出', '其中固定支出', '浮動收支', '生活花費', '每 30 天', '對帳', '總資產變化', '每 30 天', '比前一期', '備註'].map(h => el('th', { text: h })))]),
           el('tbody', {}, list.map(x => {
             const pt = assets.find(a => a.date === x.to) || {};
-            const per30 = (cents) => (x.days > 0 ? Math.round(cents * 30 / x.days) : null);
+            const per30 = (cents) => Snapshots.per30Of(cents, x.days);
             return el('tr', {}, [el('td', { text: `${x.from} → ${x.to}` }), el('td', { class: 'mono', text: String(x.days) }),
               el('td', { class: 'mono', text: outflowText(x.total.spentCents) }),
               el('td', { class: 'mono', text: Money.formatTWD(x.total.fixedOutCents) }),
@@ -2655,15 +2655,19 @@ const App = (() => {
         ])]);
           // 預設只看滾動平均：核對日不固定，按天數加權換成每 30 天；支出＝固定支出＋生活花費，兩者都列出
           const roll = Snapshots.rollingAverage(periods, periodWindow || undefined, assets);
+          const short = roll && roll.days < Snapshots.MIN_PER30_DAYS;
+          const shown = !roll ? null : short
+            ? { spent: roll.spentCents, fixed: roll.fixedCents, living: roll.livingCents, floating: roll.floatingCents, asset: roll.assetChangeCents }
+            : { spent: roll.outflowPer30Cents, fixed: roll.fixedPer30Cents, living: roll.livingPer30Cents, floating: roll.floatingPer30Cents, asset: roll.assetChangePer30Cents };
           const rollView = roll ? el('div', { class: 'summary-block highlight period-rolling' }, [
             el('label', { class: 'field' }, [document.createTextNode('平均範圍 '), el('select', { onchange: (ev) => { periodWindow = Number(ev.target.value); renderSnapshots(); } },
               [[2, '最近 2 期'], [3, '最近 3 期'], [6, '最近 6 期'], [0, '全部累計']].map(([v, t]) => el('option', { value: String(v), text: t, selected: periodWindow === v ? 'selected' : undefined })))]),
-            el('p', { class: 'notice', text: `${roll.from} → ${roll.to}，共 ${roll.periods} 期、${roll.days} 天，每 30 天平均：` }),
-            el('p', { class: 'mono big', text: `支出 ${outflowText(roll.outflowPer30Cents)}` }),
-            el('p', { class: 'notice', text: `固定支出 ${Money.formatTWD(roll.fixedPer30Cents)}` }),
-            el('p', { class: 'notice', text: `＋生活花費 ${outflowText(roll.livingPer30Cents)}` }),
-            roll.floatingPer30Cents ? el('p', { class: 'notice', text: `浮動支出 ${Money.formatTWD(roll.floatingPer30Cents)}（固定＋浮動＋生活＝支出）` }) : null,
-            el('p', { class: 'notice', text: roll.assetChangePer30Cents === null ? '總資產變化資料不足' : `總資產每 30 天變化 ${Money.formatTWD(roll.assetChangePer30Cents)}` }),
+            el('p', { class: 'notice', text: `${roll.from} → ${roll.to}，共 ${roll.periods} 期、${roll.days} 天，${short ? '不到 14 天，只列實際金額：' : '每 30 天平均：'}` }),
+            el('p', { class: 'mono big', text: `支出 ${outflowText(shown.spent)}` }),
+            el('p', { class: 'notice', text: `固定支出 ${Money.formatTWD(shown.fixed)}` }),
+            el('p', { class: 'notice', text: `＋生活花費 ${outflowText(shown.living)}` }),
+            shown.floating ? el('p', { class: 'notice', text: `浮動支出 ${Money.formatTWD(shown.floating)}（固定＋浮動＋生活＝支出）` }) : null,
+            el('p', { class: 'notice', text: shown.asset === null ? '總資產變化資料不足' : `總資產${short ? '' : '每 30 天'}變化 ${Money.formatTWD(shown.asset)}` }),
             roll.unrecordedCents ? el('p', { class: 'notice neg', text: `這段各期合計 ${Money.formatTWD(roll.unrecordedCents)} 對不上帳` }) : null
           ]) : null;
           return [rollView, el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-each' }, [el('summary', { text: `逐期明細（${periods.length} 期）` }), periodLines(periodSplit.recent), ...periodSplit.older.map(g => el('details', { class: 'compact-settings', 'data-collapse-id': `periods-older-${g.ym}` }, [el('summary', { text: `${g.ym}（${g.rows.length} 期）` }), periodLines(g.rows)])), el('details', { class: 'compact-settings', 'data-collapse-id': 'periods-full-table' }, [el('summary', { text: '完整欄位表' }), periodTable(periods)])])];

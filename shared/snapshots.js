@@ -16,6 +16,9 @@ const Snapshots = (() => {
   const DAY = 86400000;
   // 對不上的金額不到 1 元（100 分）是外幣換算的進位尾差：新台幣沒有比元更小的單位，不當成漏記、也不拿去配推算轉帳
   const snapNoise = (cents) => (Math.abs(cents) < 100 ? 0 : cents);
+  // 「每 30 天」的唯一換算：不滿 14 天放大單日花費太多，全站一律不推估（回 null，畫面改列實際金額）
+  const MIN_PER30_DAYS = 14;
+  const per30Of = (cents, days) => (days >= MIN_PER30_DAYS ? Math.round(cents * 30 / days) : null);
   const UNASSIGNED = '__unassigned__'; // planned() 裡「沒指定帳戶的固定支出」的鍵，不是真的帳戶
   const dateValue = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
 
@@ -237,7 +240,7 @@ const Snapshots = (() => {
       // 恆等式：支出＝固定＋浮動＋生活
       total.livingCents = total.spentCents - total.fixedOutCents - floatingOutCents;
       total.issues = issues;
-      total.outflowPer30Cents = days > 0 ? Math.round(total.spentCents * 30 / days) : null;
+      total.outflowPer30Cents = per30Of(total.spentCents, days);
       result.push({ from: a.date, to: b.date, toId: b.id, days, note: b.note || '', accounts, total });
     }
     return result.reverse();
@@ -291,7 +294,7 @@ const Snapshots = (() => {
   // 完整被核對涵蓋的週期標 measured，其餘沿用最近速率標 estimated。periodList 為 periods() 的輸出（新到舊）。
   // 殘差為負（錢變多，多半漏記收入）的期間也併入合計：只丟負期、留正期會讓數字系統性偏高（倖存者偏差）。
   // negatives 只列出供提示；合計為負就不估。
-  const livingActual = (periodList, { payday, today, minDays = 14, maxDays = 93 } = {}) => {
+  const livingActual = (periodList, { payday, today, minDays = MIN_PER30_DAYS, maxDays = 93 } = {}) => {
     const empty = { ready: false, perCycle: [], per30Cents: null, basis: null, negatives: [] };
     const negatives = (periodList || []).filter(p => p.days > 0 && p.total.livingCents < 0)
       .map(p => ({ from: p.from, to: p.to, extraCents: -p.total.livingCents }));
@@ -331,6 +334,7 @@ const Snapshots = (() => {
   // 各期比較的滾動平均：核對日不固定，所以按天數加權換成每 30 天，而不是把各期的數字直接平均。
   //   periodList＝periods() 輸出（新到舊）；windowN＝最近幾期（null＝全部累計）。回傳最近 windowN 期的平均每 30 天，與涵蓋的起訖日、期數。
   //   資產變化取 assetSeries 同一天的 changeCents（第一筆沒有前一次可比，不計入）。
+  //   合計不滿 14 天時每 30 天欄位都是 null，畫面改列 spentCents 等實際合計。
   const spentOf = (total) => total.spentCents ?? total.outflowCents ?? 0;
   // 某月的總收支：結束日落在該月的各期加總（跨月的那一期整期算在結束月，回傳起訖日讓畫面講清楚涵蓋範圍）
   const monthSummary = (periodList, ym) => {
@@ -345,15 +349,19 @@ const Snapshots = (() => {
     const used = (periodList || []).filter(p => p.days > 0).slice(0, windowN || undefined);
     if (!used.length) return null;
     const days = used.reduce((s, p) => s + p.days, 0);
-    const per30 = (cents) => Math.round(cents * 30 / days);
+    const per30 = (cents) => per30Of(cents, days);
     const sum = (pick) => used.reduce((s, p) => s + pick(p), 0);
     const change = used.map(p => (assets.find(a => a.date === p.to) || {}).changeCents).filter(v => Number.isInteger(v));
+    const spentCents = sum(p => spentOf(p.total)), fixedCents = sum(p => p.total.fixedOutCents || 0);
+    const livingCents = sum(p => p.total.livingCents || 0), floatingCents = sum(p => p.total.floatingOutCents || 0);
+    const assetChangeCents = change.length === used.length ? change.reduce((s, v) => s + v, 0) : null;
     return { periods: used.length, days, from: used[used.length - 1].from, to: used[0].to,
-      outflowPer30Cents: per30(sum(p => spentOf(p.total))), fixedPer30Cents: per30(sum(p => p.total.fixedOutCents || 0)), livingPer30Cents: per30(sum(p => p.total.livingCents || 0)),
-      floatingPer30Cents: per30(sum(p => p.total.floatingOutCents || 0)),
+      spentCents, fixedCents, livingCents, floatingCents, assetChangeCents,
+      outflowPer30Cents: per30(spentCents), fixedPer30Cents: per30(fixedCents), livingPer30Cents: per30(livingCents),
+      floatingPer30Cents: per30(floatingCents),
       // 各期「少記」正負不互相抵銷（A 期少記支出、B 期少記收入不是對得上），所以逐期取絕對值再加
       unrecordedCents: sum(p => Math.abs(p.total.unrecordedCents || 0)),
-      assetChangePer30Cents: change.length === used.length ? per30(change.reduce((s, v) => s + v, 0)) : null };
+      assetChangePer30Cents: assetChangeCents === null ? null : per30(assetChangeCents) };
   };
   // 總資產曲線：每次核對的帳戶合計（漏填的帳戶沿用上次數字）、與上次相比的變化，以及每 30 天換算的變化與前一期比進步或退步
   const assetSeries = (snapshots) => {
@@ -366,7 +374,7 @@ const Snapshots = (() => {
       if (prev) {
         const days = Math.round((dateValue(s.date) - dateValue(prev.date)) / DAY);
         point.changeCents = totalCents - prev.totalCents;
-        point.changePer30Cents = days > 0 ? Math.round(point.changeCents * 30 / days) : null;
+        point.changePer30Cents = per30Of(point.changeCents, days);
         if (prev.changePer30Cents !== null && point.changePer30Cents !== null) point.trend = point.changePer30Cents > prev.changePer30Cents ? 'up' : (point.changePer30Cents < prev.changePer30Cents ? 'down' : 'flat');
       }
       prev = point;
@@ -451,5 +459,5 @@ const Snapshots = (() => {
     return { next, changes };
   };
 
-  return { formState, buildRecord, occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue };
+  return { formState, buildRecord, occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue, per30Of, MIN_PER30_DAYS };
 })();
