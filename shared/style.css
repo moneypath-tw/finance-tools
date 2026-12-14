@@ -636,5 +636,3 @@ details.card.compact-settings { padding: 12px 20px; }
 tr.editing td { background: var(--accent-soft); }
 
 .flow-picks { display: grid; gap: 8px; }
-.field .flow-pick { display: flex; gap: 8px; align-items: center; min-height: 36px; margin: 0; color: var(--ink); font-size: 0.875rem; }
-.field .flow-pick input[type=checkbox] { flex: none; width: 18px; min-height: 0; height: 18px; padding: 0; border: 0; background: none; accent-color: var(--accent); }

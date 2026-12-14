@@ -2670,12 +2670,12 @@ const App = (() => {
     const dateInput = el('input', { type: 'date', value: localToday(), 'aria-label': '日期' });
     const amountInput = el('input', { type: 'number', min: '1', step: '1', placeholder: '台幣金額', 'aria-label': '金額（元）' });
     const accSel = el('select', { 'aria-label': '綁定帳戶' }, config.accountProfiles.map(a => el('option', { value: a.id, text: a.name })));
-    // 對應固定項目：可複選某一期（預設＝登記日所在月份，可另選：例如 1 月初才付 12 月的帳）的固定收支，
-    // 每勾一筆就登記那一筆的實際入帳，同時算已繳款。日期保留實際付款日
-    // 只勾一筆時金額、帳戶可改；勾兩筆以上各用固定項目自己的日期、金額與帳戶
-    const picked = new Set();
+    // 對應固定項目：使用者從下拉選單自選某一期（預設＝登記日所在月份，可另選：例如 1 月初才付 12 月的帳）的固定收支，
+    // 選好一格會多出下一格；每選一筆就登記那一筆的實際入帳，同時算已繳款。日期保留實際付款日
+    // 只選一筆時金額、帳戶可改；選兩筆以上各用固定項目自己的日期、金額與帳戶
+    const picked = [];
     const flowList = el('div', { class: 'flow-picks' });
-    const flowField = el('div', { class: 'field wide' }, [el('label', { text: '對應固定項目（選用，可複選）' }), flowList]);
+    const flowField = el('div', { class: 'field wide' }, [el('label', { text: '對應固定項目（選用）' }), flowList]);
     const periodInput = el('input', { type: 'month', value: localToday().slice(0, 7), 'aria-label': '固定項目期別' });
     const periodField = el('div', { class: 'field' }, [el('label', { text: '固定項目期別' }), periodInput]);
     const monthEvents = () => {
@@ -2683,35 +2683,43 @@ const App = (() => {
       if (!y || !m) return [];
       return Planning.linkableFlowEvents({ entries: ledger.entries, items: recurringSummary().items, type: typeSel.value, from: `${periodInput.value}-01`, to: Money.ymd(new Date(y, m, 0)) });
     };
-    const chosenEvents = () => monthEvents().filter(ev => picked.has(ev.id));
+    const chosenEvents = () => monthEvents().filter(ev => picked.includes(ev.id));
+    const pickFlow = (slot, id) => {
+      if (id) picked[slot] = id; else picked.splice(slot, 1);
+      fillFlows();
+      flowList.querySelectorAll('select')[slot]?.focus();
+      if (picked.length !== 1) return;
+      const one = chosenEvents()[0];
+      if (one.accountId && !editing) accSel.value = one.accountId;
+      // 已填的金額是實際數字，不用排程金額蓋掉
+      if (!amountInput.value) amountInput.value = String(one.cents / 100);
+    };
     const fillFlows = () => {
       const evs = monthEvents();
-      for (const id of [...picked]) if (!evs.some(ev => ev.id === id)) picked.delete(id);
+      picked.splice(0, picked.length, ...picked.filter(id => evs.some(ev => ev.id === id)));
       flowList.innerHTML = '';
-      for (const ev of evs) {
-        const box = el('input', { type: 'checkbox', 'aria-label': `${ev.date} ${ev.item.name || '固定項目'}` });
-        box.checked = picked.has(ev.id);
-        box.addEventListener('change', () => {
-          if (box.checked) picked.add(ev.id); else picked.delete(ev.id);
-          amountInput.disabled = picked.size > 1;
-          if (picked.size !== 1) return;
-          const one = chosenEvents()[0];
-          if (one.accountId && !editing) accSel.value = one.accountId;
-          // 已填的金額是實際數字，不用排程金額蓋掉
-          if (!amountInput.value) amountInput.value = String(one.cents / 100);
-        });
-        flowList.append(el('label', { class: 'flow-pick' }, [box, document.createTextNode(` ${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）`)]));
+      // 已選的各一格，還有沒選的就多一格
+      const slots = Math.max(1, Math.min(picked.length + 1, evs.length));
+      for (let slot = 0; slot < slots; slot += 1) {
+        const free = evs.filter(ev => ev.id === picked[slot] || !picked.includes(ev.id));
+        const sel = el('select', { 'aria-label': `對應固定項目 ${slot + 1}` }, [
+          el('option', { value: '', text: slot ? '不再加' : '不對應（一般浮動收支）' }),
+          ...free.map(ev => el('option', { value: ev.id, text: `${ev.date} ${ev.item.name || '固定項目'}（${Money.formatTWD(ev.cents)}）` }))
+        ]);
+        sel.value = picked[slot] || '';
+        sel.addEventListener('change', () => pickFlow(slot, sel.value));
+        flowList.append(sel);
       }
-      amountInput.disabled = picked.size > 1;
+      amountInput.disabled = picked.length > 1;
       // 期別與對應清單一律顯示（整組隱藏會讓人以為功能不見了）；沒得選時說明原因
       if (!evs.length) {
         const hasItems = recurringSummary().items.some(item => item.type === typeSel.value);
         flowList.append(el('p', { class: 'notice', text: hasItems ? '這一期沒有可對應的固定項目（沒有排程，或已經記過實際金額）。' : `沒有${typeSel.value === 'income' ? '收入' : '支出'}類固定項目，請到個人設定新增。` }));
       }
     };
-    periodInput.addEventListener('change', () => { picked.clear(); fillFlows(); });
+    periodInput.addEventListener('change', () => { picked.length = 0; fillFlows(); });
     dateInput.addEventListener('change', () => { periodInput.value = dateInput.value.slice(0, 7); fillFlows(); });
-    typeSel.addEventListener('change', () => { picked.clear(); fillNatures(); fillFlows(); });
+    typeSel.addEventListener('change', () => { picked.length = 0; fillNatures(); fillFlows(); });
     fillNatures();
     fillFlows();
     const noteInput = el('input', { type: 'text', placeholder: '備註（例如案名、買了什麼）', 'aria-label': '備註' });
