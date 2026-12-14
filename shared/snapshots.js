@@ -7,14 +7,18 @@
 //   其中固定支出 = 計畫中從這個帳戶扣的固定支出；生活花費 = 推算流出 − 固定支出
 // 推算流出為負時是「多出」（利息、退款、計畫外收入），不當成負的支出。
 // 帳戶互轉沒有記錄時，單一帳戶會一邊多花、一邊多存，但全部帳戶加總不受影響，所以總覽以加總為主。
-// 新增的帳戶（第一次出現在核對紀錄）：使用者填了期初餘額（snapshot.openings）就用它；沒填期初以 0 計——錢通常是從其他帳戶轉入，排除它會讓加總多算一筆「用掉」。
-// 以前填過、這次或上次漏填的帳戶期初／期末不明，仍不計入。
+// 新增的帳戶（第一次出現在核對紀錄）：使用者填了期初餘額（snapshot.openings）就用它；沒填期初就整期不計入並提示補填，不拿 0 充數。
+// 某次漏填的帳戶：用上次已知餘額銜接到下次有填的那期（bridged），中間的金流不丟掉。
+// 這次沒填期末的帳戶，本期不計入。
 // 核對日期不固定（月初、月中都可能），比較各期時用每 30 天的換算值。
 
 const Snapshots = (() => {
   const DAY = 86400000;
   // 對不上的金額不到 1 元（100 分）是外幣換算的進位尾差：新台幣沒有比元更小的單位，不當成漏記、也不拿去配推算轉帳
   const snapNoise = (cents) => (Math.abs(cents) < 100 ? 0 : cents);
+  // 「每 30 天」的唯一換算：不滿 14 天放大單日花費太多，全站一律不推估（回 null，畫面改列實際金額）
+  const MIN_PER30_DAYS = 14;
+  const per30Of = (cents, days) => (days >= MIN_PER30_DAYS ? Math.round(cents * 30 / days) : null);
   const UNASSIGNED = '__unassigned__'; // planned() 裡「沒指定帳戶的固定支出」的鍵，不是真的帳戶
   const dateValue = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
 
@@ -41,30 +45,39 @@ const Snapshots = (() => {
     const out = {};
     const add = (id, key, cents) => {
       if (!id) return; // 轉出方沒帳戶的儲蓄無從扣款，略過
-      out[id] = out[id] || { inCents: 0, fixedOutCents: 0 };
+      out[id] = out[id] || { inCents: 0, fixedOutCents: 0, savingCents: 0 };
       out[id][key] += cents;
     };
     // 已確認入帳的排程帳目以「實際」為準：日期、帳戶、金額都可能被使用者改過，事後也可能停用或刪掉原固定項目，
     // 所以直接依帳目本身計入、不看排程事件；只有金額無法換算（缺匯率）或為 0 時才退回排程金額。
-    const actuals = [];
+    const actuals = [], moved = [];
     for (const e of entries || []) {
-      if (!e.recurringFlowId || e.status !== 'realized' || !e.account || (e.type !== 'expense' && e.type !== 'income')) continue;
+      if (!e.recurringFlowId || e.status !== 'realized') continue;
+      // A confirmed saving is recorded as a transfer: its real amount and accounts replace the schedule
+      if (e.type === 'transfer') { const deltas = Money.entryDeltas(e); if (deltas.length) moved.push({ e, deltas }); continue; }
+      if (e.type !== 'expense' && e.type !== 'income') continue;
       const cents = Money.entryTWDCents(e);
       if (Number.isInteger(cents) && cents !== 0) actuals.push({ e, cents });
     }
-    const actualIds = new Set(actuals.map(x => x.e.id));
+    const actualIds = new Set([...actuals, ...moved].map(x => x.e.id));
+    for (const { e, deltas } of moved) if (e.date > from && e.date <= to) for (const [id, cents] of deltas) add(id, 'savingCents', cents);
     const dayAfter = Money.ymd(new Date(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10) + 1));
     for (const ev of Money.flowEvents(items, dayAfter, to)) {
       if (actualIds.has(ev.id)) continue;
       // 沒指定帳戶的收入／儲蓄入帳記在 UNASSIGNED：不進任何帳戶的推算，但會在「為什麼對不上帳」提示
       if (ev.type === 'income') add(ev.accountId || UNASSIGNED, 'inCents', ev.cents);
-      else if (ev.type === 'saving') { add(ev.accountId || UNASSIGNED, 'inCents', ev.cents); add(ev.fromAccountId, 'inCents', -ev.cents); }
+      // Saving is a transfer, not income. With only one side known, leave it to balance inference and report it
+      else if (ev.type === 'saving') {
+        if (ev.accountId) { add(ev.accountId, 'savingCents', ev.cents); add(ev.fromAccountId, 'savingCents', -ev.cents); }
+        else add(UNASSIGNED, 'savingCents', ev.cents);
+      }
       else if (ev.type === 'expense') add(ev.accountId || UNASSIGNED, 'fixedOutCents', ev.cents); // 沒指定帳戶也要算進固定支出
     }
     for (const { e, cents } of actuals) {
       if (!(e.date > from && e.date <= to)) continue;
-      if (e.type === 'income') add(e.account, 'inCents', Math.abs(cents));
-      else add(e.account, 'fixedOutCents', Math.abs(cents));
+      const key = e.account || UNASSIGNED; // 沒選帳戶的實際入帳仍用實際金額與日期
+      if (e.type === 'income') add(key, 'inCents', Math.abs(cents));
+      else add(key, 'fixedOutCents', Math.abs(cents));
     }
     return out;
   };
@@ -103,99 +116,115 @@ const Snapshots = (() => {
     return out;
   };
 
-  // 相鄰兩次核對之間的期間，最新的在前。計入兩次都有填餘額的帳戶，以及第一次出現的新帳戶（期初用 openings，沒填＝isNew、期初 0）。
-  // 給 entries 時自動對帳：total.unrecordedCents＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
+  // 相鄰兩次核對之間的期間，最新的在前。期初＝這個帳戶上次已知的餘額；中間漏填過就從那天銜接（bridged，收支一併算到這期）。
+  //   第一次出現的帳戶期初用 openings，沒填就整期不計入並提示，不當 0。
+  // 給 entries 時自動對帳：total.shortCents／overCents（少記的支出／收入，不互抵）＝餘額變化−排程收支−期間內手記帳目（Money.entryDeltas），
   //   只算兩次都有填的帳戶；手記的固定收支已由 Planning.fixedEntryMatch 配對排除，不重複扣。負數＝有花費沒記到
-  //   另給 total.floatingInCents／floatingOutCents（浮動收支），livingCents 會扣掉浮動收支的影響
+  //   另給 total.floatingInCents／floatingOutCents（浮動收支）；livingCents＝spentCents−固定支出−浮動支出
   const periods = (snapshots, flows, entries = null, scopeIds = null) => {
     const sorted = [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
     const result = [];
-    const seen = new Set();
+    const last = new Map(); // account id -> latest known balance and its date
     for (let i = 1; i < sorted.length; i++) {
       const a = sorted[i - 1], b = sorted[i];
-      Object.keys(a.balances || {}).forEach((id) => seen.add(id));
+      for (const [id, cents] of Object.entries(a.balances || {})) if (Number.isInteger(cents)) last.set(id, { date: a.date, cents });
       const days = Math.round((dateValue(b.date) - dateValue(a.date)) / DAY);
       const plan = planned(flows, a.date, b.date, entries);
+      const plans = new Map([[a.date, plan]]);
+      const planSince = (from) => plans.get(from) || plans.set(from, planned(flows, from, b.date, entries)).get(from);
+      const waiting = []; // first seen here without an opening balance: excluded until the next period
       const accounts = Object.keys(b.balances || {})
-        .filter((id) => Number.isInteger(b.balances[id]) && (Number.isInteger(a.balances?.[id]) || !seen.has(id)))
-        .map((id) => {
-          // 第一次出現的帳戶：使用者填了期初（b.openings）就照填的算；沒填才以 0 計（錢多半從別的帳戶轉入）
-          const opening = b.openings?.[id];
-          const isNew = !seen.has(id) && !Number.isInteger(opening);
-          const startCents = !seen.has(id) ? (Number.isInteger(opening) ? opening : 0) : a.balances[id], endCents = b.balances[id];
-          const { inCents = 0, fixedOutCents = 0 } = plan[id] || {};
-          return { id, isNew, startCents, endCents, changeCents: endCents - startCents, inCents, fixedOutCents,
-                   outflowCents: startCents + inCents - endCents };
+        .filter((id) => Number.isInteger(b.balances[id]))
+        .flatMap((id) => {
+          const prev = last.get(id), opening = b.openings?.[id];
+          if (!prev && !Number.isInteger(opening)) { waiting.push(id); return []; }
+          const since = prev ? prev.date : a.date;
+          const startCents = prev ? prev.cents : opening, endCents = b.balances[id];
+          const { inCents = 0, fixedOutCents = 0, savingCents = 0 } = planSince(since)[id] || {};
+          return [{ id, since, bridged: since !== a.date, inScope: !scopeIds || scopeIds.has(id), startCents, endCents, changeCents: endCents - startCents,
+                    inCents, fixedOutCents, savingCents, outflowCents: startCents + inCents + savingCents - endCents }];
         });
-      const sum = (key) => accounts.reduce((s, x) => s + x[key], 0);
+      // A bridged account takes its entries from its own last known date
+      const sinceOf = new Map(accounts.map(x => [x.id, x.since]));
+      const earliest = accounts.reduce((min, x) => x.since < min ? x.since : min, a.date);
+      const inWindow = (e, id) => e.date > (sinceOf.get(id) || a.date) && e.date <= b.date;
+      // scopeIds（可省略）：支出、固定、浮動、生活、收入全部只算這些帳戶，數字之間才加得起來；其他帳戶（例如投資、
+      //   緊急預備金）的市價與利息變動不混進來，和它們之間的轉帳視為資金移動。沒給＝所有有填餘額的帳戶
+      const counted = accounts.filter(x => x.inScope);
+      const sum = (key) => counted.reduce((s, x) => s + x[key], 0);
       const total = { startCents: sum('startCents'), endCents: sum('endCents'), changeCents: sum('changeCents'),
                       inCents: sum('inCents'), fixedOutCents: sum('fixedOutCents'), outflowCents: sum('outflowCents') };
-      // scopeIds（可省略）：只有這些帳戶算「生活花費」；其他帳戶（例如投資、緊急預備金）的市價與利息變動不混進生活費，
-      //   和它們之間的手記轉帳視為資金移動。沒給＝所有有填餘額的帳戶
-      const counted = accounts.filter(x => !scopeIds || scopeIds.has(x.id));
-      total.livingCents = counted.reduce((s, x) => s + x.outflowCents - x.fixedOutCents, 0);
-      // 沒指定帳戶的固定支出：實際從哪個帳戶扣不明，但錢一定已含在餘額變化裡，所以計入固定支出並從生活花費扣掉
+      // 沒指定帳戶的固定支出與收入：從哪個帳戶進出不明，但錢一定已含在某個餘額裡，所以要算到，否則整筆消失
       const unassignedFixed = plan[UNASSIGNED]?.fixedOutCents || 0;
       total.fixedOutCents += unassignedFixed;
-      total.livingCents -= unassignedFixed;
-      // 沒指定帳戶的收入（排程或手記）同理：錢已含在某個餘額裡，收入與生活花費都要算到，否則整筆消失
-      const manualNoAccount = Money.sumLedger((entries || []).filter(e => !e.account && !e.recurringFlowId && e.date > a.date && e.date <= b.date)).incomeCents;
-      const unassignedIn = (plan[UNASSIGNED]?.inCents || 0) + manualNoAccount;
-      total.livingCents += unassignedIn;
+      let unassignedIn = plan[UNASSIGNED]?.inCents || 0;
+      let floatingOutCents = 0;
+      const extraTransfer = new Map(); // 推算出、帳本還沒寫入的互轉
       const issues = [];
       let matchedIds = new Set();
       if (entries) {
-        const old = new Set(accounts.filter(x => !x.isNew).map(x => x.id));
         const nextDay = (ymd) => Money.ymd(new Date(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + 1));
-        const { matched } = Planning.fixedEntryMatch({ entries, items: flows, from: nextDay(a.date), to: nextDay(b.date) });
+        const { matched } = Planning.fixedEntryMatch({ entries, items: flows, from: nextDay(earliest), to: nextDay(b.date) });
         matchedIds = matched;
-        const resid = new Map(accounts.filter(x => !x.isNew).map(x => [x.id, x.changeCents - x.inCents + x.fixedOutCents]));
-        // Floating cash flows explain part of the balance change: income would hide spending and a one-off
-        // expense would inflate it, so livingCents excludes them (same account set as livingCents)
+        const noAccount = entries.filter(e => !e.account && e.type !== 'transfer' && e.status !== 'projected' && !e.recurringFlowId && !matched.has(e.id) && e.date > a.date && e.date <= b.date);
+        unassignedIn += Money.sumLedger(noAccount).incomeCents;
+        floatingOutCents += Money.sumLedger(noAccount.filter(e => e.floating)).expenseCents;
+        const resid = new Map(accounts.map(x => [x.id, x.changeCents - x.inCents - x.savingCents + x.fixedOutCents]));
+        // Floating expenses are part of spending but not of living costs; floating income is income
         const all = new Set(counted.map(x => x.id));
-        let floatingInCents = 0, floatingOutCents = 0, manualInCents = 0, transferOutCents = 0, noRate = 0;
+        let floatingInCents = 0, noRate = 0;
         const recorded = [];
         for (const e of entries) {
-          if (e.status === 'projected' || e.recurringFlowId || matched.has(e.id) || !(e.date > a.date && e.date <= b.date)) continue;
-          if (e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
-          if (e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
+          if (e.status === 'projected' || !(e.date > earliest && e.date <= b.date)) continue;
+          const current = e.date > a.date; // older entries only matter to bridged accounts
+          // 缺匯率的帳目（含固定收支的實際入帳）一律提示，不能靜默改用排程金額
+          if (current && e.type !== 'wishlist' && Money.entryTWDCents(e) === null) noRate++;
+          if (e.recurringFlowId || matched.has(e.id)) continue;
+          if (current && e.inferredFromSnapshot) recorded.push({ code: 'inferredTransfer', recorded: true, entryId: e.id, fromAccountId: e.fromAccount, toAccountId: e.toAccount, cents: Math.abs(e.amountCents) });
           for (const [id, cents] of Money.entryDeltas(e)) {
-            if (resid.has(id)) resid.set(id, resid.get(id) - cents);
-            if (!all.has(id)) continue;
-            if (e.floating) { if (cents > 0) floatingInCents += cents; else floatingOutCents -= cents; }
-            // 一般手記收入（退款、獎金…）讓餘額變多，不是生活花費變少，加回去
-            else if (e.type === 'income') manualInCents += cents;
-            // 轉到／來自沒納入推算的帳戶＝資金移動，不是花費
-            else if (e.type === 'transfer' && !all.has(e.fromAccount === id ? e.toAccount : e.fromAccount)) transferOutCents -= cents;
+            if (!resid.has(id) || !inWindow(e, id)) continue;
+            resid.set(id, resid.get(id) - cents);
+            // 轉帳不算浮動收支（標了也一樣），否則同一筆在轉帳和浮動各扣一次
+            if (!all.has(id) || !e.floating || e.type === 'transfer') continue;
+            if (cents > 0) floatingInCents += cents; else floatingOutCents -= cents;
           }
         }
         for (const x of accounts) {
           x.unrecordedCents = resid.has(x.id) ? snapNoise(resid.get(x.id)) : null;
         }
-        total.unrecordedCents = [...resid.values()].reduce((s, v) => s + snapNoise(v), 0);
         total.floatingInCents = floatingInCents;
         total.floatingOutCents = floatingOutCents;
-        total.manualInCents = manualInCents;
-        total.transferOutCents = transferOutCents;
-        total.livingCents += floatingInCents - floatingOutCents + manualInCents - transferOutCents;
         // 為什麼對不上：只列程式查得到的原因，每項附帳戶與金額，畫面逐項顯示
         // 推算轉帳：對不上的部分剛好互相抵銷（一邊少 X、另一邊多 X；或一邊少 X＝另外幾邊各多一些加總 X），就是沒記的帳戶互轉，不是漏記收支。
-        //   配到的不再報漏記，也不算生活花費（另一端不在計入範圍時要把它從生活費扣掉）。寫進帳本由 syncInferred 做
+        //   配到的不再報漏記，視同轉帳（另一端不在計入範圍時就是資金移動，不是花費）。寫進帳本由 syncInferred 做
         const inferred = pairResiduals(accounts.filter(x => x.unrecordedCents).map(x => ({ id: x.id, cents: x.unrecordedCents })));
         const pairedIds = new Set();
         for (const t of inferred) {
           pairedIds.add(t.fromAccountId); pairedIds.add(t.toAccountId);
-          if (all.has(t.toAccountId) && !all.has(t.fromAccountId)) total.livingCents += t.cents;
-          if (all.has(t.fromAccountId) && !all.has(t.toAccountId)) total.livingCents -= t.cents;
+          extraTransfer.set(t.fromAccountId, (extraTransfer.get(t.fromAccountId) || 0) - t.cents);
+          extraTransfer.set(t.toAccountId, (extraTransfer.get(t.toAccountId) || 0) + t.cents);
         }
+        // Total gap = what the recorded items still do not explain: inferred transfers and items with no account are explained
+        const gaps = [...resid].filter(([id]) => all.has(id)).map(([id, v]) => snapNoise(v - (extraTransfer.get(id) || 0)));
+        // Accounts short of money and accounts with extra money are reported apart, never netted against each other.
+        // Items with no account explain their own side first; what they over-explain becomes a gap on the other side
+        const short = gaps.filter(v => v < 0).reduce((s, v) => s + v, 0) + unassignedFixed + Money.sumLedger(noAccount).expenseCents;
+        const over = gaps.filter(v => v > 0).reduce((s, v) => s + v, 0) - unassignedIn;
+        total.shortCents = snapNoise(Math.min(0, short) + Math.min(0, over));
+        total.overCents = snapNoise(Math.max(0, over) + Math.max(0, short));
+        total.unrecordedCents = total.shortCents + total.overCents;
         total.inferredTransfers = inferred;
         for (const t of inferred) issues.push({ code: 'inferredTransfer', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.cents });
         issues.push(...recorded);
         for (const x of accounts) {
-          if (x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
-          if (x.isNew) issues.push({ code: 'newAccount', accountId: x.id, cents: x.endCents });
+          if (x.inScope && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
+          if (!x.inScope && x.fixedOutCents) issues.push({ code: 'fixedOutOfScope', accountId: x.id, cents: -x.fixedOutCents });
+          if (x.bridged) issues.push({ code: 'bridged', accountId: x.id, since: x.since, cents: x.startCents });
         }
+        for (const id of waiting) issues.push({ code: 'newAccount', accountId: id, cents: b.balances[id] });
+        if (plan[UNASSIGNED]?.savingCents) issues.push({ code: 'savingOneSide', cents: plan[UNASSIGNED].savingCents });
         const seenNow = new Set(accounts.map(x => x.id));
+        for (const id of Object.keys(plan)) if (id !== UNASSIGNED && plan[id].inCents && !seenNow.has(id)) issues.push({ code: 'incomeNotCounted', accountId: id, cents: plan[id].inCents });
         // 固定項目沒掛帳戶、或掛在這次沒有餘額的帳戶：金額不在任何帳戶的推算裡，要讓使用者看到而不是靜默略過
         if (plan[UNASSIGNED]?.fixedOutCents) issues.push({ code: 'unassignedFixed', cents: -plan[UNASSIGNED].fixedOutCents });
         if (unassignedIn) issues.push({ code: 'unassignedIncome', cents: unassignedIn });
@@ -205,23 +234,25 @@ const Snapshots = (() => {
         if (scopeIds) for (const x of accounts) if (!scopeIds.has(x.id) && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: 'outOfScope', accountId: x.id, cents: x.unrecordedCents });
       }
       // 支出＝期初＋收入（固定排程＋手記）＋轉帳淨額−期末：收入−支出＋轉帳淨額＝帳戶變動，畫面上加得起來。
-      //   outflowCents 不含手記收入與轉帳，只供生活花費殘差使用，不直接顯示
+      //   outflowCents 不含手記收入與轉帳，不直接顯示
       const entryFlow = new Map(accounts.map(x => [x.id, { income: 0, transfer: 0 }]));
       for (const e of entries || []) {
-        if (e.status === 'projected' || e.recurringFlowId || matchedIds.has(e.id) || !(e.date > a.date && e.date <= b.date) || (e.type !== 'income' && e.type !== 'transfer')) continue;
-        for (const [id, cents] of Money.entryDeltas(e)) if (entryFlow.has(id)) entryFlow.get(id)[e.type] += cents;
+        if (e.status === 'projected' || e.recurringFlowId || matchedIds.has(e.id) || !(e.date > earliest && e.date <= b.date) || (e.type !== 'income' && e.type !== 'transfer')) continue;
+        for (const [id, cents] of Money.entryDeltas(e)) if (entryFlow.has(id) && inWindow(e, id)) entryFlow.get(id)[e.type] += cents;
       }
       for (const x of accounts) {
         const flow = entryFlow.get(x.id);
         x.incomeCents = x.inCents + flow.income;
-        x.transferCents = flow.transfer;
+        x.transferCents = flow.transfer + x.savingCents + (extraTransfer.get(x.id) || 0);
         x.spentCents = x.startCents + x.incomeCents + x.transferCents - x.endCents;
       }
       total.incomeCents = sum('incomeCents') + unassignedIn;
       total.transferCents = sum('transferCents');
       total.spentCents = total.startCents + total.incomeCents + total.transferCents - total.endCents;
+      // 恆等式：支出＝固定＋浮動＋生活
+      total.livingCents = total.spentCents - total.fixedOutCents - floatingOutCents;
       total.issues = issues;
-      total.outflowPer30Cents = days > 0 ? Math.round(total.spentCents * 30 / days) : null;
+      total.outflowPer30Cents = per30Of(total.spentCents, days);
       result.push({ from: a.date, to: b.date, toId: b.id, days, note: b.note || '', accounts, total });
     }
     return result.reverse();
@@ -271,50 +302,24 @@ const Snapshots = (() => {
     return errors;
   };
 
-  // 發薪週期對齊的「實際生活費」（docs/設計架構與計算邏輯.md 生活花費推估列）：兩次核對之間的殘差 livingCents 按天數線性分攤，
-  // 完整被核對涵蓋的週期標 measured，其餘沿用最近速率標 estimated。periodList 為 periods() 的輸出（新到舊）。
-  // 殘差為負（錢變多，多半漏記收入）的期間也併入合計：只丟負期、留正期會讓數字系統性偏高（倖存者偏差）。
-  // negatives 只列出供提示；合計為負就不估。
-  const livingActual = (periodList, { payday, today, minDays = 14, maxDays = 93 } = {}) => {
-    const empty = { ready: false, perCycle: [], per30Cents: null, basis: null, negatives: [] };
-    const negatives = (periodList || []).filter(p => p.days > 0 && p.total.livingCents < 0)
-      .map(p => ({ from: p.from, to: p.to, extraCents: -p.total.livingCents }));
-    const usable = (periodList || []).filter(p => p.days > 0);
-    let days = 0, cents = 0, used = [];
-    for (const p of usable) {
+  // Actual living cost per 30 days over the latest reconciled periods (periodList is periods() output, newest first).
+  // Periods with negative living cost stay in the sum: dropping them would bias the figure upward.
+  // No estimate when the sum is not positive or covers too few days.
+  const livingActual = (periodList, { minDays = MIN_PER30_DAYS, maxDays = 93 } = {}) => {
+    const used = [];
+    let days = 0, cents = 0;
+    for (const p of (periodList || []).filter(p => p.days > 0)) {
       if (days >= maxDays) break;
       days += p.days; cents += p.total.livingCents; used.push(p);
     }
-    if (days < minDays || cents <= 0) return { ...empty, negatives };
-    const pooled = cents / days;
-    // 太短的區段（隔兩天就核對）速率太抖，用合併速率；夠長才用自己的
-    const rateOf = (p) => Math.max(0, p.days >= minDays ? p.total.livingCents / p.days : pooled);
-    const latest = used[0];
-    const latestRate = rateOf(latest);
-    const dayStr = (d) => Money.ymd(d);
-    const addDays = (ymd, n) => new Date(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + n);
-    const earliest = used[used.length - 1].from;
-    const perCycle = [];
-    let cur = Planning.payCycle(addDays(earliest, 1), payday);
-    const last = Planning.payCycle(today, payday);
-    for (let guard = 0; guard < 40; guard++) {
-      let total = 0, measured = true;
-      for (let i = 0; i < cur.totalDays; i++) {
-        const day = dayStr(addDays(cur.start, i));
-        const seg = used.find(p => day > p.from && day <= p.to);
-        if (seg) total += rateOf(seg);
-        else { total += latestRate; measured = false; }
-      }
-      perCycle.push({ start: cur.start, next: cur.next, cents: Math.round(total), kind: measured ? 'measured' : 'estimated' });
-      if (cur.start === last.start) break;
-      cur = Planning.payCycle(addDays(cur.next, 0), payday);
-    }
-    // 每 30 天金額與各期比較的滾動平均同一個算法（rollingAverage），首頁與快照頁不會各算各的
-    return { ready: true, perCycle, per30Cents: rollingAverage(used, null).livingPer30Cents, basis: { from: earliest, to: latest.to, days }, negatives };
+    if (days < minDays || cents <= 0) return { ready: false, per30Cents: null };
+    // Same calculation as the rolling average on the comparison page
+    return { ready: true, per30Cents: rollingAverage(used, null).livingPer30Cents };
   };
   // 各期比較的滾動平均：核對日不固定，所以按天數加權換成每 30 天，而不是把各期的數字直接平均。
   //   periodList＝periods() 輸出（新到舊）；windowN＝最近幾期（null＝全部累計）。回傳最近 windowN 期的平均每 30 天，與涵蓋的起訖日、期數。
   //   資產變化取 assetSeries 同一天的 changeCents（第一筆沒有前一次可比，不計入）。
+  //   合計不滿 14 天時每 30 天欄位都是 null，畫面改列 spentCents 等實際合計。
   const spentOf = (total) => total.spentCents ?? total.outflowCents ?? 0;
   // 某月的總收支：結束日落在該月的各期加總（跨月的那一期整期算在結束月，回傳起訖日讓畫面講清楚涵蓋範圍）
   const monthSummary = (periodList, ym) => {
@@ -323,22 +328,31 @@ const Snapshots = (() => {
     const sum = (pick) => used.reduce((s, p) => s + pick(p.total), 0);
     const spentCents = sum(spentOf), fixedCents = sum(t => t.fixedOutCents || 0), incomeCents = sum(t => t.incomeCents || 0);
     return { ym, periods: used.length, from: used[used.length - 1].from, to: used[0].to,
-      incomeCents, spentCents, fixedCents, otherCents: spentCents - fixedCents, netCents: incomeCents - spentCents };
+      incomeCents, spentCents, fixedCents, otherCents: spentCents - fixedCents, netCents: incomeCents - spentCents,
+      transferCents: sum(t => t.transferCents || 0) };
   };
+  // The one wording of a period's gap; empty when everything is explained
+  const gapText = (total, format) => [
+    total.shortCents ? `支出少記 ${format(-total.shortCents)}` : null,
+    total.overCents ? `收入少記 ${format(total.overCents)}` : null
+  ].filter(Boolean).join('・');
   const rollingAverage = (periodList, windowN, assets = []) => {
     const used = (periodList || []).filter(p => p.days > 0).slice(0, windowN || undefined);
     if (!used.length) return null;
     const days = used.reduce((s, p) => s + p.days, 0);
-    const per30 = (cents) => Math.round(cents * 30 / days);
+    const per30 = (cents) => per30Of(cents, days);
     const sum = (pick) => used.reduce((s, p) => s + pick(p), 0);
     const change = used.map(p => (assets.find(a => a.date === p.to) || {}).changeCents).filter(v => Number.isInteger(v));
+    const spentCents = sum(p => spentOf(p.total)), fixedCents = sum(p => p.total.fixedOutCents || 0);
+    const livingCents = sum(p => p.total.livingCents || 0), floatingCents = sum(p => p.total.floatingOutCents || 0);
+    const assetChangeCents = change.length === used.length ? change.reduce((s, v) => s + v, 0) : null;
     return { periods: used.length, days, from: used[used.length - 1].from, to: used[0].to,
-      outflowPer30Cents: per30(sum(p => spentOf(p.total))), fixedPer30Cents: per30(sum(p => p.total.fixedOutCents || 0)), livingPer30Cents: per30(sum(p => p.total.livingCents || 0)),
-      // 用掉 ≠ 固定＋生活：生活花費另扣浮動收支、手記收入、轉帳、不計入帳戶，差額單獨列出，畫面才加得起來
-      adjustPer30Cents: per30(sum(p => spentOf(p.total) - (p.total.fixedOutCents || 0) - (p.total.livingCents || 0))),
-      // 各期「少記」正負不互相抵銷（A 期少記支出、B 期少記收入不是對得上），所以逐期取絕對值再加
-      unrecordedCents: sum(p => Math.abs(p.total.unrecordedCents || 0)),
-      assetChangePer30Cents: change.length === used.length ? per30(change.reduce((s, v) => s + v, 0)) : null };
+      spentCents, fixedCents, livingCents, floatingCents, assetChangeCents,
+      outflowPer30Cents: per30(spentCents), fixedPer30Cents: per30(fixedCents), livingPer30Cents: per30(livingCents),
+      floatingPer30Cents: per30(floatingCents),
+      // Gaps never net against each other, neither between accounts nor between periods
+      unrecordedCents: sum(p => (p.total.overCents || 0) - (p.total.shortCents || 0)),
+      assetChangePer30Cents: assetChangeCents === null ? null : per30(assetChangeCents) };
   };
   // 總資產曲線：每次核對的帳戶合計（漏填的帳戶沿用上次數字）、與上次相比的變化，以及每 30 天換算的變化與前一期比進步或退步
   const assetSeries = (snapshots) => {
@@ -347,11 +361,13 @@ const Snapshots = (() => {
     return [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date)).map((s) => {
       Object.entries(s.balances || {}).forEach(([id, v]) => { if (Number.isInteger(v)) known[id] = v; });
       const totalCents = Object.values(known).reduce((x, y) => x + y, 0);
-      const point = { date: s.date, totalCents, changeCents: null, changePer30Cents: null, trend: null };
+      // carried: accounts not filled this time, counted at their last known balance
+      const carried = Object.keys(known).filter(id => !Number.isInteger(s.balances?.[id]));
+      const point = { id: s.id, date: s.date, totalCents, carried, changeCents: null, changePer30Cents: null, trend: null };
       if (prev) {
         const days = Math.round((dateValue(s.date) - dateValue(prev.date)) / DAY);
         point.changeCents = totalCents - prev.totalCents;
-        point.changePer30Cents = days > 0 ? Math.round(point.changeCents * 30 / days) : null;
+        point.changePer30Cents = per30Of(point.changeCents, days);
         if (prev.changePer30Cents !== null && point.changePer30Cents !== null) point.trend = point.changePer30Cents > prev.changePer30Cents ? 'up' : (point.changePer30Cents < prev.changePer30Cents ? 'down' : 'flat');
       }
       prev = point;
@@ -361,7 +377,7 @@ const Snapshots = (() => {
 
   // 「為什麼對不上」的白話說明與下一步（periods 的 total.issues 逐項轉成一行；畫面與測試共用，不在別處另寫）
   //   fmt＝金額格式化、nameOf＝帳戶名稱；回傳 { text, fix }，沒有對應說明的 code 回 null
-  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', newAccount: '新帳戶', skippedAccount: '沒填', noRate: '缺匯率', unassignedFixed: '沒指定帳戶', unassignedIncome: '沒指定帳戶', fixedNotCounted: '沒算到', outOfScope: '不計入' };
+  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', newAccount: '新帳戶', skippedAccount: '沒填', bridged: '銜接', incomeNotCounted: '沒算到', savingOneSide: '缺帳戶', noRate: '缺匯率', unassignedFixed: '沒指定帳戶', unassignedIncome: '沒指定帳戶', fixedNotCounted: '沒算到', outOfScope: '不計入', fixedOutOfScope: '不計入' };
   // 表格用的欄位（狀況／帳戶／金額）與說明文字同一來源，不在畫面另寫
   const explainIssue = (i, fmt, nameOf) => {
     const r = explainRaw(i, fmt, nameOf);
@@ -379,16 +395,62 @@ const Snapshots = (() => {
       case 'inferredTransfer': return i.recorded
         ? { mark: '⇄', text: `${nameOf(i.fromAccountId)} 轉了 ${abs} 到 ${nameOf(i.toAccountId)}（已自動記入帳本）`, fix: '不是轉帳就改餘額，或刪掉帳本裡的「推算轉帳」' }
         : { mark: '⇄', text: `${nameOf(i.fromAccountId)} 可能轉了 ${abs} 到 ${nameOf(i.toAccountId)}`, fix: '再儲存一次核對就會自動補記' };
-      case 'newAccount': return { mark: '＋', text: `${n} 第一次核對，期初以 0 計（目前 ${fmt(i.cents)}）`, fix: '錢本來就有的話，到「核對」填期初餘額' };
-      case 'skippedAccount': return { mark: '？', text: `${n} 這次沒填餘額（上次 ${fmt(i.cents)}）`, fix: '補填餘額，否則進出沒算進去' };
+      case 'newAccount': return { mark: '？', text: `${n} 沒填期初，本期不計入（目前 ${fmt(i.cents)}）`, fix: '到「核對」補填期初餘額' };
+      case 'skippedAccount': return { mark: '？', text: `${n} 這次沒填餘額（上次 ${fmt(i.cents)}）`, fix: '下次有填時併入計算；也可現在補填' };
+      case 'bridged': return { mark: '↦', text: `${n} 從 ${i.since} 的 ${fmt(i.cents)} 銜接`, fix: '本期含中間沒填那段的收支' };
+      case 'incomeNotCounted': return { mark: '？', text: `${n} 的固定收入 ${abs} 本期沒算到`, fix: '這個帳戶要有期初與本次餘額' };
+      case 'savingOneSide': return { mark: '？', text: `儲蓄 ${abs} 缺轉入帳戶`, fix: '到固定收支補選轉入帳戶' };
       case 'unassignedFixed': return { mark: '？', text: `有 ${abs} 的固定支出沒指定帳戶`, fix: '已計入固定支出並從生活花費扣掉；到固定項目指定帳戶，各帳戶推算才準' };
       case 'unassignedIncome': return { mark: '？', text: `有 ${abs} 的收入或儲蓄入帳沒指定帳戶`, fix: '沒算進任何帳戶，可能讓某帳戶看起來多出；到固定項目指定帳戶' };
-      case 'fixedNotCounted': return { mark: '？', text: `${n} 的固定支出 ${abs} 沒算到（這次沒填它的餘額）`, fix: '補填這個帳戶的餘額，固定支出與生活花費才完整' };
-      case 'noRate': return { mark: '？', text: `${i.count} 筆外幣帳目缺匯率，已略過`, fix: '到帳本補「當下匯率」' };
-      case 'outOfScope': return { mark: '—', text: `${n} 變動 ${fmt(i.cents)}，不計入生活花費`, fix: '不影響生活費；要計入就到首頁勾選該帳戶' };
+      case 'fixedNotCounted': return { mark: '？', text: `${n} 的固定支出 ${abs} 本期沒算到`, fix: '補填這個帳戶的餘額，固定支出與生活花費才完整' };
+      case 'noRate': return { mark: '？', text: `${i.count} 筆外幣帳目缺匯率，沒有算進實際金額`, fix: '到帳本補「當下匯率」' };
+      case 'outOfScope': return { mark: '—', text: `${n} 變動 ${fmt(i.cents)}，不計入支出與生活花費`, fix: '不影響生活費；要計入就到首頁勾選該帳戶' };
+      case 'fixedOutOfScope': return { mark: '—', text: `${n} 不計入，它的固定支出 ${abs} 沒算進支出`, fix: '要計入就到首頁勾選該帳戶' };
       default: return null;
     }
   };
 
-  return { occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, monthSummary, assetSeries, explainIssue };
+  // 核對表單的資料（畫面只負責顯示）：該日期已有紀錄就回那一筆，避免拿別天的數字蓋掉它；
+  // 沒有才沿用它之前最近一次的餘額（沒有更早的就留空）。opens(id)＝這個帳戶在此日期可填期初
+  const formState = (snapshots, date) => {
+    const sorted = [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
+    const existing = sorted.find((s) => s.date === date);
+    const prior = sorted.filter((s) => s.date < date);
+    const previous = prior[prior.length - 1];
+    const source = existing || previous;
+    return {
+      existing, previous,
+      balances: { ...(source?.balances || {}) },
+      openings: { ...(existing?.openings || {}) },
+      note: existing?.note || '',
+      opens: (id) => Number.isInteger(existing?.openings?.[id]) || (prior.length > 0 && !prior.some((s) => Number.isInteger(s.balances?.[id])))
+    };
+  };
+
+  // 表單存成紀錄。form.balances 要含表單上的每個帳戶（空白＝undefined）、form.openings 只含有顯示期初欄的帳戶；
+  // 表單上沒有的帳戶與欄位一律照舊保留。changes＝覆蓋既有紀錄會改掉的項目，畫面須先列出並確認
+  const buildRecord = (existing, form, makeId) => {
+    const merged = (old, edits) => {
+      const out = { ...(old || {}) };
+      for (const [id, v] of Object.entries(edits)) { if (v === undefined) delete out[id]; else out[id] = v; }
+      return out;
+    };
+    const balances = merged(existing?.balances, form.balances);
+    const openings = merged(existing?.openings, form.openings);
+    Object.keys(openings).forEach((id) => { if (balances[id] === undefined) delete openings[id]; });
+    const next = { ...(existing || {}), id: existing?.id || makeId(), date: form.date, balances, openings, note: form.note.trim() };
+    if (!Object.keys(openings).length) delete next.openings;
+    const changes = [];
+    if (existing) {
+      for (const [field, after] of [['balances', balances], ['openings', openings]]) {
+        const before = existing[field] || {};
+        for (const id of new Set([...Object.keys(before), ...Object.keys(after)]))
+          if (before[id] !== after[id]) changes.push({ field, id, from: before[id], to: after[id] });
+      }
+      if ((existing.note || '') !== next.note) changes.push({ field: 'note', from: existing.note || '', to: next.note });
+    }
+    return { next, changes };
+  };
+
+  return { formState, buildRecord, occurrences, planned, periods, pairResiduals, syncInferred, validate, livingActual, rollingAverage, gapText, monthSummary, assetSeries, explainIssue, per30Of, MIN_PER30_DAYS };
 })();

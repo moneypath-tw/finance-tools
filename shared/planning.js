@@ -133,6 +133,131 @@ const Planning = (() => {
     const rows = [...groups.values()].sort((a, b) => b.cents - a.cents);
     return { inCents, outCents, netCents: inCents - outCents, rows };
   };
+  // 加總只在這一層做：畫面層（app.js）拿結果來顯示，一個數字一個函式
+  const centsOf = (e) => Math.abs(Money.entryTWDCents(e) ?? 0);
+  const total = (list, pick) => list.reduce((s, x) => s + pick(x), 0);
+  const sumValues = (byKey) => total(Object.values(byKey || {}), c => c);
+  const liquidAssets = (profiles, balances, isLiquid) => total(profiles.filter(a => isLiquid(a.nature)), a => Math.max(0, balances[a.id] || 0));
+  const openingTotal = (profiles) => total(profiles, a => a.initialBalanceCents || 0);
+  const goalsTargetTotal = (summaries) => total(summaries, s => Math.max(0, s.targetCents || 0));
+  const billedDueTotal = (billed) => total(billed, b => (b && b.status === 'repaying' && b.next ? b.next.paymentCents : 0));
+  // 各扣款帳戶現在應有（本期還沒扣的＋本期結束應留）、本期開始時的不足、建議及早存的部分
+  const fixedNeeds = ({ reserve, cycleIdx, startOf, dueByAccount, dueRemainingByAccount }) => {
+    const fixedNeedByAccount = {}, fixedStartLackByAccount = {}, fixedEarlyByAccount = {};
+    for (const id of new Set([...Object.keys(dueByAccount), ...Object.keys(reserve)])) {
+      const after = reserve[id] ? reserve[id].heldAt(cycleIdx) : 0;
+      const start = startOf(id);
+      fixedNeedByAccount[id] = (dueRemainingByAccount[id] || 0) + after;
+      fixedStartLackByAccount[id] = Math.max(0, (dueByAccount[id] || 0) + after - start);
+      const early = reserve[id] ? reserve[id].earlyAt(cycleIdx, start - (dueByAccount[id] || 0)) : 0;
+      if (early > fixedStartLackByAccount[id]) fixedEarlyByAccount[id] = early - fixedStartLackByAccount[id];
+    }
+    return { fixedNeedByAccount, fixedStartLackByAccount, fixedEarlyByAccount };
+  };
+  // 本期固定支出：應扣、已確認扣款、已過扣款日但還沒確認
+  const dueSummary = (dueEvents, entries) => {
+    const ids = new Set(dueEvents.map(ev => ev.id));
+    const byId = new Map(entries.map(e => [e.id, e]));
+    const unpaidEvents = dueEvents.filter(ev => byId.get(ev.id)?.status !== 'realized');
+    const byAccount = (events) => events.reduce((m, ev) => { m[ev.accountId] = (m[ev.accountId] || 0) + ev.cents; return m; }, {});
+    return {
+      unpaidEvents, dueByAccount: byAccount(dueEvents), dueRemainingByAccount: byAccount(unpaidEvents),
+      dueTotalCents: total(dueEvents, ev => ev.cents),
+      paidCents: total(dueEvents, ev => (byId.get(ev.id)?.status === 'realized' ? centsOf(byId.get(ev.id)) : 0)),
+      unconfirmedCents: total(entries.filter(e => ids.has(e.id) && e.status === 'projected'), centsOf)
+    };
+  };
+  // 每個帳戶本期已入帳的淨轉入與固定儲蓄的預測轉入；沒有轉帳的帳戶也帶實際餘額，不然會被當成 0 而叫人補錢
+  const accountMovements = ({ balances, entries, cycle }) => {
+    const facts = Object.fromEntries(Object.keys(balances).map(id => [id, { balanceCents: balances[id], movedInCents: 0, projectedInCents: 0 }]));
+    const at = (id) => (facts[id] ||= { balanceCents: 0, movedInCents: 0, projectedInCents: 0 });
+    for (const e of entries) {
+      if (e.type !== 'transfer') continue;
+      if (e.status !== 'projected' && e.date >= cycle.start && e.date <= cycle.today) { at(e.toAccount).movedInCents += centsOf(e); at(e.fromAccount).movedInCents -= centsOf(e); }
+      else if (e.status === 'projected' && e.recurringFlowId && e.date >= cycle.start && e.date < cycle.next) at(e.toAccount).projectedInCents += centsOf(e);
+    }
+    return facts;
+  };
+  // 帳戶餘額的唯一算法：有帳戶核對紀錄的帳戶，以最近一次（今天以前）核對的餘額為準，再加上核對日之後的帳目；
+  // 沒核對過的帳戶＝期初餘額＋全部帳目。核對當天的帳目視為已含在核對餘額裡。
+  const latestSnapshots = (snapshots, today) => {
+    const out = {};
+    for (const s of [...(snapshots || [])].filter(s => s.date <= today).sort((a, b) => a.date.localeCompare(b.date)))
+      for (const [id, cents] of Object.entries(s.balances || {})) if (Number.isInteger(cents)) out[id] = { date: s.date, cents };
+    return out;
+  };
+  const accountBalances = ({ profiles, entries, snapshots, today, includeProjected = false }) => {
+    const snap = latestSnapshots(snapshots, today);
+    const balances = Object.fromEntries(profiles.map(a => [a.id, snap[a.id] ? snap[a.id].cents : (a.initialBalanceCents || 0)]));
+    for (const entry of entries) {
+      if (!includeProjected && entry.status === 'projected') continue;
+      for (const [id, cents] of Money.entryDeltas(entry)) {
+        if (!id || (snap[id] && entry.date <= snap[id].date)) continue;
+        balances[id] = (balances[id] || 0) + cents;
+      }
+    }
+    return balances;
+  };
+  // 帳戶在本期開始時（發薪入帳前）的餘額：把本期已入帳的轉帳推回去；withFlows 時連收入與固定支出也推回去。
+  // 核對日落在本期時，核對餘額已含核對日前的本期變動，依固定項目排程推回去
+  const balanceAtCycleStart = ({ accountId, cycle, balances, entries, snapshots, items = [], withFlows = false }) => {
+    let cents = balances[accountId] || 0;
+    const snap = latestSnapshots(snapshots, cycle.today)[accountId];
+    for (const e of entries) {
+      if (e.status === 'projected' || !(e.date >= cycle.start && e.date <= cycle.today) || (snap && e.date <= snap.date)) continue;
+      if (e.type !== 'transfer' && !withFlows) continue;
+      for (const [id, delta] of Money.entryDeltas(e)) if (id === accountId) cents -= delta;
+    }
+    if (snap && snap.date >= cycle.start) {
+      for (const ev of Money.flowEvents(items, cycle.start, snap.date)) {
+        if (ev.type === 'saving') { if (ev.accountId === accountId) cents -= ev.cents; if (ev.fromAccountId === accountId) cents += ev.cents; continue; }
+        if (!withFlows || ev.accountId !== accountId) continue;
+        cents += ev.type === 'expense' ? ev.cents : -ev.cents;
+      }
+    }
+    return cents;
+  };
+  // 緊急預備金帳戶的可用餘額（目前與期初共用同一條式子）
+  const emergencyAvailable = (accountIds, balanceOf, need) => total(accountIds, id => (balanceOf(id) || 0) - (need[id] || 0));
+  // 緊急預備金目標依帳戶順序保留，放不下的落在最後一個帳戶
+  const reserveEmergency = (accountIds, targetCents, balances, need) => {
+    const reserved = {};
+    let left = targetCents;
+    accountIds.forEach((id, i) => {
+      const room = i === accountIds.length - 1 ? left : Math.min(left, Math.max(0, (balances[id] || 0) - (need[id] || 0)));
+      reserved[id] = (reserved[id] || 0) + room; left -= room;
+    });
+    return reserved;
+  };
+  // 固定支出扣款帳戶的缺額
+  const fixedShortfall = (needByAccount, balances) => {
+    const lacking = Object.entries(needByAccount).map(([id, need]) => [id, Math.max(0, need - Math.max(0, balances[id] || 0))]).filter(([, lack]) => lack > 0);
+    return { accountIds: lacking.map(([id]) => id), lackCents: total(lacking, ([, lack]) => lack) };
+  };
+  const goalTotals = (goals) => ({
+    monthlyCents: total(goals, g => g.monthlyRequiredCents),
+    savedByAccount: goals.reduce((m, g) => { m[g.accountId] = (m[g.accountId] || 0) + g.savedCents; return m; }, {})
+  });
+  // 每個目的帳戶的理想差額與由閒錢補的金額（分兩帳戶時記在第二個）
+  const idealGapByAccount = (rows) => rows.reduce((gaps, r) => {
+    const parts = r.splits || [{ accountId: r.accountId }];
+    const g = (gaps[parts[parts.length - 1].accountId] ||= { shortCents: 0, savedCents: 0 });
+    g.shortCents += r.shortfallCents; g.savedCents += r.fromSavedCents || 0;
+    return gaps;
+  }, {});
+  // 轉帳指示依來源帳戶分組（付款用排在儲蓄前），小計與兩類合計同一份
+  const transferGroups = (lines) => {
+    const groups = new Map();
+    for (const l of lines) {
+      if (!groups.has(l.from)) groups.set(l.from, []);
+      groups.get(l.from).push(l);
+    }
+    return {
+      groups: [...groups].map(([from, rows]) => ({ from, rows, totalCents: total(rows, r => r.cents) })),
+      mustCents: total(lines.filter(l => l.kind === 'must'), l => l.cents),
+      saveCents: total(lines.filter(l => l.kind === 'save'), l => l.cents)
+    };
+  };
   // Floating expenses are deliberately not living spend (irregular, mostly non-subsistence)
   const isLivingSpend = (e, accountIds, fixedIds) => e.type === 'expense' && e.status !== 'projected' && !e.recurringFlowId && !e.floating && !(fixedIds && fixedIds.has(e.id)) && (!e.account || accountIds.has(e.account));
   const livingSpendCents = (entries, accountIds, from, to, items = []) => {
@@ -702,7 +827,7 @@ const Planning = (() => {
       const t = transfers.find(x => x.accountId === accountId);
       return { accountId, needCents, balanceCents: Math.round(accounts[accountId]?.balanceCents || 0), lackCents: t ? t.spendLackCents : 0, purposes: t ? t.mustPurposes : [] };
     });
-    return { transfers, stayCents, rowFacts, checks };
+    return { transfers, stayCents, rowFacts, checks, remainingCents: transfers.reduce((s, t) => s + t.remainingCents, 0) };
   };
   // 轉入後的展望（首頁「本期轉帳」與分配表狀態共用，同一句話）：這次轉入（含預計入帳）後離目標還差多少、照每月分配額再幾個月達成
   //   gapCents＝目前離目標還差（沒有目標金額的緩衝預備金傳 null）；monthlyCents＝每月分配額；deadlineMonths＝目標期限剩幾個月（可省略）
@@ -738,7 +863,7 @@ const Planning = (() => {
       { key: 'saving', label: '儲蓄', cents: savingCents },
       shortfallCents > 0 ? { key: 'short', label: '缺', cents: shortfallCents } : { key: 'spare', label: '未分配', cents: allocation.unallocatedCents }
     ].filter(s => s.cents > 0);
-    return { level, headline, fixes, segments, savingCents, shortfallCents, emergency: { months: emergency.coverageMonths, targetMonths: emergency.targetMonths, gapCents: emergency.gapCents } };
+    return { level, headline, fixes, segments, totalCents: segments.reduce((s, x) => s + x.cents, 0), savingCents, shortfallCents, emergency: { months: emergency.coverageMonths, targetMonths: emergency.targetMonths, gapCents: emergency.gapCents } };
   };
   // 首頁「本期轉帳」總覽（唯一算法）：應轉總額、理想 vs 實際可分配、來源帳戶夠不夠轉
   //   理想＝各用途想要的（requestedCents）；實際＝收入分到的＋現有閒錢補的（allocatedCents，topUpAllocation）；差＝兩者都補不到的部分
@@ -800,7 +925,7 @@ const Planning = (() => {
       row.freeCents = left;
     }
     const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
-    return { rows, totals: { fixedCents: sum('fixedCents'), livingCents: sum('livingCents'), emergencyCents: sum('emergencyCents'), goalCents: sum('goalCents'), bufferCents: sum('bufferCents'), freeCents: sum('freeCents'), lockedCents: sum('lockedCents'), debtCents: sum('debtCents'), fixedLackCents: sum('fixedLackCents'), livingLackCents: sum('livingLackCents') } };
+    return { rows, totals: { fixedCents: sum('fixedCents'), livingCents: sum('livingCents'), emergencyCents: sum('emergencyCents'), goalCents: sum('goalCents'), bufferCents: sum('bufferCents'), freeCents: sum('freeCents'), lockedCents: sum('lockedCents'), debtCents: sum('debtCents'), heldCents: ['fixedCents', 'livingCents', 'emergencyCents', 'goalCents', 'bufferCents', 'freeCents', 'lockedCents'].reduce((s, k) => s + sum(k), 0), fixedLackCents: sum('fixedLackCents'), livingLackCents: sum('livingLackCents') } };
   };
   // 活存利率比較（2026-12-11）：利率全由使用者自己填（不內建銀行利率表，避免過時）。
   //   rows＝moneyMap.rows；rates＝{ 帳戶id: { ratePct, capCents, abovePct } }，只放可動用、非信用卡、有填利率的帳戶。
@@ -867,8 +992,8 @@ const Planning = (() => {
     // 4. 月度餘裕：收入－固定－生活費預算－建議儲蓄
     const basis = health.savingsBasis || { incomeCents: health.incomeCents, livingCents: health.expenses.livingCents };
     add('flex', '月度餘裕＝收入扣各項', health.monthlyFlexCents, basis.incomeCents - health.fixedExpenseCents - basis.livingCents - health.recommendedSavingCents);
-    // 5. 各期：生活費殘差＝流出－固定支出－浮動流出＋浮動流入（只有一條公式，見 Snapshots）
-    periods.forEach((p, i) => add(`period-${i}`, '各期生活費殘差', p.total.livingCents, p.total.outflowCents - p.total.fixedOutCents - (p.total.floatingOutCents || 0) + (p.total.floatingInCents || 0)));
+    // 5. 各期：生活費＝支出－固定支出－浮動支出（只有一條公式，見 Snapshots）
+    periods.forEach((p, i) => add(`period-${i}`, '各期生活費殘差', p.total.livingCents, p.total.spentCents - p.total.fixedOutCents - (p.total.floatingOutCents || 0)));
     return out;
   };
   // 生活費建議值（首頁「套用為預算」的唯一來源）：三個依據各管一件事
@@ -1048,5 +1173,5 @@ const Planning = (() => {
 
     return { ok: true, monthlyExpense, monthlySurplus, savingsRate, emergencyMonths, emergencyTargetMonths, emergencyTarget, emergencyReserveCents, emergencyGap, goalStartingAssets, monthsToGoal: months, futureGoal, monthlyGoalContribution, monthlyGoalCapacity, contributionLoad, estimatedMonths, completion, realAnnualReturnRate, scenarios, risks };
   };
-  return { savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, nonFixedIncomeCents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, recurringActuals, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
+  return { sumValues, fixedNeeds, liquidAssets, openingTotal, goalsTargetTotal, billedDueTotal, dueSummary, accountMovements, latestSnapshots, accountBalances, balanceAtCycleStart, emergencyAvailable, reserveEmergency, fixedShortfall, goalTotals, idealGapByAccount, transferGroups, savingsRateOf, savingsBasis, realisticSaving, backtestSavings, monthsBetween, targetMonthFrom, describeTargetMonth, futureValue, realRate, requiredMonthlyContribution, monthsToReachGoal, emergencyFund, isLivingSpend, floatingSummary, irregularProvision, cashRunway, survival, stressTest, debtLoad, incomeMix, surplusOf, makeupHours, linkableFlowEvents, nonFixedIncomeCents, fixedEntryMatch, livingSpendCents, livingSpendAccounts, spendingNeedByAccount, cycleIndexOf, fixedReserve, accountFloors, median, recurringActuals, pastCycles, cycleReports, rollingSavings, habitInsights, goalForecast, requiredIncome, workTarget, minimumWageOn, allocateMonthly, topUpAllocation, assignSources, payCycle, allocationStatus, transferPlan, transferOutlook, homeVerdict, transferSummary, poolGoalSavings, moneyMap, depositRateAdvice, livingGuide, crossChecks, assessMonthlySavings, assess };
 })();
