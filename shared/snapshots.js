@@ -138,6 +138,10 @@ const Snapshots = (() => {
       const unassignedFixed = plan[UNASSIGNED]?.fixedOutCents || 0;
       total.fixedOutCents += unassignedFixed;
       total.livingCents -= unassignedFixed;
+      // 沒指定帳戶的收入（排程或手記）同理：錢已含在某個餘額裡，收入與生活花費都要算到，否則整筆消失
+      const manualNoAccount = Money.sumLedger((entries || []).filter(e => !e.account && !e.recurringFlowId && e.date > a.date && e.date <= b.date)).incomeCents;
+      const unassignedIn = (plan[UNASSIGNED]?.inCents || 0) + manualNoAccount;
+      total.livingCents += unassignedIn;
       const issues = [];
       let matchedIds = new Set();
       if (entries) {
@@ -194,7 +198,7 @@ const Snapshots = (() => {
         const seenNow = new Set(accounts.map(x => x.id));
         // 固定項目沒掛帳戶、或掛在這次沒有餘額的帳戶：金額不在任何帳戶的推算裡，要讓使用者看到而不是靜默略過
         if (plan[UNASSIGNED]?.fixedOutCents) issues.push({ code: 'unassignedFixed', cents: -plan[UNASSIGNED].fixedOutCents });
-        if (plan[UNASSIGNED]?.inCents) issues.push({ code: 'unassignedIncome', cents: plan[UNASSIGNED].inCents });
+        if (unassignedIn) issues.push({ code: 'unassignedIncome', cents: unassignedIn });
         for (const id of Object.keys(plan)) if (id !== UNASSIGNED && plan[id].fixedOutCents && !seenNow.has(id)) issues.push({ code: 'fixedNotCounted', accountId: id, cents: -plan[id].fixedOutCents });
         for (const id of Object.keys(a.balances || {})) if (Number.isInteger(a.balances[id]) && !seenNow.has(id)) issues.push({ code: 'skippedAccount', accountId: id, cents: a.balances[id] });
         if (noRate) issues.push({ code: 'noRate', count: noRate });
@@ -213,7 +217,7 @@ const Snapshots = (() => {
         x.transferCents = flow.transfer;
         x.spentCents = x.startCents + x.incomeCents + x.transferCents - x.endCents;
       }
-      total.incomeCents = sum('incomeCents') + (plan[UNASSIGNED]?.inCents || 0);
+      total.incomeCents = sum('incomeCents') + unassignedIn;
       total.transferCents = sum('transferCents');
       total.spentCents = total.startCents + total.incomeCents + total.transferCents - total.endCents;
       total.issues = issues;
