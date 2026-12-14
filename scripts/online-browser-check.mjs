@@ -722,6 +722,24 @@ try {
   check('service worker update: old cache removed, offline still works, saved data unchanged', cacheKeys.length === 1 && cacheKeys[0] === 'moneypath-static-vprobe' && offlineAfterUpdate
     && JSON.stringify(afterUpdate.ledger) === JSON.stringify(beforeUpdate.ledger) && JSON.stringify(afterUpdate.config) === JSON.stringify(beforeUpdate.config), JSON.stringify({ cacheKeys, offlineAfterUpdate }));
   delete deployed['sw.js'];
+  // 6e. partial import: a ledger that does not match the current settings is refused, so the next load still works
+  const importFile = async (data) => {
+    dialogs.length = 0;
+    await evaluate(`(() => { const t = new DataTransfer(); t.items.add(new File([${JSON.stringify(JSON.stringify(data))}], 'part.json', { type: 'application/json' })); const i = document.querySelector('#import-file'); i.files = t.files; i.dispatchEvent(new Event('change')); return true; })()`);
+    await sleep(1500);
+    return dialogs.join(' | ');
+  };
+  await go(`${base}/index.html`);
+  const beforeImport = await storedEnvelope();
+  const foreignLedger = structuredClone(beforeImport.ledger);
+  foreignLedger.entries.push({ ...JSON.parse(fs.readFileSync(path.join(root, 'sample-data/ledger.sample.json'), 'utf8')).entries[0], id: 'other-device-entry', account: 'acc-other-device' });
+  const refused = await importFile(foreignLedger);
+  await go(`${base}/index.html`);
+  const afterRefused = await storedEnvelope();
+  check('partial import: ledger pointing at unknown accounts is refused and saved data survives a reload', refused.includes('沒有匯入')
+    && JSON.stringify(afterRefused.ledger) === JSON.stringify(beforeImport.ledger) && await evaluate(`localStorage.getItem('finance-tools.workspace.rejected') === null`), refused.slice(0, 200));
+  const accepted = await importFile(beforeImport.ledger);
+  check('partial import: matching ledger is still accepted', accepted.includes('帳本資料已匯入'), accepted.slice(0, 200));
 } catch (err) { check('red-team browser paths harness', false, err.message); }
 // own try again so a failure above cannot hide the phone-width result
 try {

@@ -75,6 +75,11 @@ const App = (() => {
     currentScenarioId = scenarios.some(s => s.scenarioId === config.ui?.currentScenarioId) ? config.ui.currentScenarioId : scenarios[0]?.scenarioId;
     return true;
   };
+  // 部分匯入只換掉一塊，換完的整包仍要通過載入驗證；否則保存後下次開啟整份讀不進來
+  const importPart = (part) => {
+    if (restoreWorkspace(structuredClone({ config, ledger, scenarios, wageReverseScenario, ...part }))) return;
+    throw new Error('匯入後和目前的資料對不起來，沒有匯入：\n' + lastRestoreErrors.map(e => `${e.path} ${e.message}`).join('\n') + '\n若是另一台裝置的資料，請改匯入完整工作區檔。');
+  };
   const updateStorageStatus = ({ message, ok, lastSavedAt, bindingName, fileStale }) => {
     const box = document.querySelector('#storage-status');
     const text = document.querySelector('#storage-status-text');
@@ -2093,7 +2098,7 @@ const App = (() => {
           numField('上次結清度數', e.lastReading || 0, (v) => { e.lastReading = Math.max(0, v); saveFlow(); }),
           numField('目前電表度數', e.currentReading || 0, (v) => { e.currentReading = Math.max(0, v); if (!e.currentReadingDate) e.currentReadingDate = localToday(); saveFlow(); }),
           dateField('抄表日', e.currentReadingDate, (v) => { e.currentReadingDate = v; saveFlow(); }),
-          !r.electricity.measured ? numField('沒抄表時：每月約幾度', e.fallbackMonthlyKwh || 0, (v) => { e.fallbackMonthlyKwh = Math.max(0, v); saveFlow(); }) : null
+          !r.electricity.measured || r.electricity.short ? numField('沒抄表或抄表間隔太短時：每月約幾度', e.fallbackMonthlyKwh || 0, (v) => { e.fallbackMonthlyKwh = Math.max(0, v); saveFlow(); }) : null
         ]),
         el('p', { class: 'flow-result' }, [
           r.electricity.measured ? document.createTextNode(`已用 ${kwh(r.electricity.usedKwh)}／${r.electricity.days} 天（約 ${yuan(r.electricity.usedSoFarCents)}）；`) : null,
@@ -2496,7 +2501,7 @@ const App = (() => {
         xy.forEach(([x, y], i) => chart.append(svg('circle', { cx: x, cy: y, r: 3, fill: assets[i].trend === 'down' ? '#c0392b' : 'currentColor' })));
         const lastPt = assets[assets.length - 1];
         box.append(el('div', { class: 'summary-block' }, [el('h3', { text: `總資產曲線（目前 ${Money.formatTWD(lastPt.totalCents)}）` }), chart,
-          el('p', { class: 'notice', text: `最近一期資產${lastPt.changeCents < 0 ? '減少' : '增加'} ${Money.formatTWD(Math.abs(lastPt.changeCents))}${lastPt.trend ? `・${{ up: '進步', down: '退步', flat: '持平' }[lastPt.trend]}` : ''}（紅點＝退步）` })]));
+          el('p', { class: 'notice', text: `最近一期資產${lastPt.changeCents < 0 ? '減少' : '增加'} ${Money.formatTWD(Math.abs(lastPt.changeCents))}${lastPt.trend ? `・${{ up: '進步', down: '退步', flat: '持平' }[lastPt.trend]}` : ''}（紅點＝退步）${lastPt.added.length ? `；${lastPt.added.length} 個新帳戶沒填期初餘額，這期增減不含它` : ''}` })]));
       }
       const months = [...new Set(periods.map(x => x.to.slice(0, 7)))];
       const month = Snapshots.monthSummary(periods, months.includes(summaryMonth) ? summaryMonth : months[0]);
@@ -3602,18 +3607,18 @@ const App = (() => {
         else if (data.entries) {
           const checked = Validation.validateImported(data, 'ledger');
           if (!checked.valid) throw new Error('帳本驗證失敗：\n' + checked.errors.map(e => `${e.path} ${e.message}`).join('\n'));
-          ledger = data; ensureCurrentShape(); renderLedger(); IO.markDirty(); alert('帳本資料已匯入並保存至瀏覽器本機資料');
+          importPart({ ledger: data }); renderLedger(); IO.markDirty(); alert('帳本資料已匯入並保存至瀏覽器本機資料');
         }
         else if (data.scenarios) {
           const checked = Validation.validateScenarios(data);
           if (!checked.valid) throw new Error('情境驗證失敗：\n' + checked.errors.map(e => `${e.path} ${e.message}`).join('\n'));
-          scenarios = data.scenarios.map(Validation.normalizeScenario); currentScenarioId = scenarios[0]?.scenarioId;
-          Validation.repairWorkspace({ config, scenarios }, DEFAULT_CONFIG); renderScenarioSelector(); renderEstimator(); IO.markDirty(); alert('成本試算情境已匯入並保存至瀏覽器本機資料');
+          importPart({ scenarios: data.scenarios }); currentScenarioId = scenarios[0]?.scenarioId;
+          renderScenarioSelector(); renderEstimator(); IO.markDirty(); alert('成本試算情境已匯入並保存至瀏覽器本機資料');
         }
         else if (data.conversionChain) {
           const checked = Validation.validateWage(data);
           if (!checked.valid) throw new Error('工時設定驗證失敗：\n' + checked.errors.map(e => `${e.path} ${e.message}`).join('\n'));
-          wageReverseScenario = data; renderWageReverse(); IO.markDirty(); alert('工時反推設定已匯入並保存至瀏覽器本機資料');
+          importPart({ wageReverseScenario: data }); renderWageReverse(); IO.markDirty(); alert('工時反推設定已匯入並保存至瀏覽器本機資料');
         }
         else if (data.categories) {
           if (!data.quickPlan) data.quickPlan = structuredClone(DEFAULT_CONFIG.quickPlan);
@@ -3622,7 +3627,7 @@ const App = (() => {
           if (!Array.isArray(data.recurringCashFlows)) data.recurringCashFlows = [];
           const recurringChecked = Validation.validateRecurringFlows(data.recurringCashFlows);
           if (!recurringChecked.valid) throw new Error('固定出入帳驗證失敗：\n' + recurringChecked.errors.map(e => `${e.path} ${e.message}`).join('\n'));
-          config = migrateConfig(data); materializeDueRecurringEntries(); renderHealth(); renderLedgerForm(); renderLedger(); renderPersonalSettings(); IO.markDirty(); alert('設定檔已匯入並保存至瀏覽器本機資料');
+          importPart({ config: data }); materializeDueRecurringEntries(); renderHealth(); renderLedgerForm(); renderLedger(); renderPersonalSettings(); IO.markDirty(); alert('設定檔已匯入並保存至瀏覽器本機資料');
         }
         else { alert('無法辨識這份 JSON 的內容類型'); }
       } catch (err) {
