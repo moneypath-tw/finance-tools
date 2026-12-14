@@ -90,14 +90,9 @@ const Money = (() => {
     const months = expenses.map(e => e.date.slice(0, 7)).sort();
     const [sy, sm] = months[0].split('-').map(Number), [ey, em] = months.at(-1).split('-').map(Number);
     const monthCount = (ey - sy) * 12 + em - sm + 1;
-    const totals = {};
-    for (const e of expenses) {
-      const amount = Math.abs(entryTWDCents(e) ?? 0);
-      const key = e.floating ? `浮動｜${e.nature}` : (e.category || '未分類');
-      totals[key] = (totals[key] || 0) + amount;
-    }
-    const totalCents = Object.values(totals).reduce((s, v) => s + v, 0);
-    const rows = Object.entries(totals).map(([label, total]) => ({ label, totalCents: total, monthlyAverageCents: Math.round(total / monthCount), share: totalCents > 0 ? total / totalCents : 0 })).sort((a, b) => b.totalCents - a.totalCents);
+    const byLabel = ledgerTotals(expenses, e => e.floating ? `浮動｜${e.nature}` : (e.category || '未分類'));
+    const totalCents = sumLedger(expenses).expenseCents;
+    const rows = Object.entries(byLabel).map(([label, { expenseCents: total }]) => ({ label, totalCents: total, monthlyAverageCents: Math.round(total / monthCount), share: totalCents > 0 ? total / totalCents : 0 })).sort((a, b) => b.totalCents - a.totalCents);
     return { monthCount, totalCents, rows };
   };
 
@@ -468,7 +463,7 @@ const Money = (() => {
       ? applyInflation(afterLoan, multiplier)
       : afterLoan;
     const gap = (scenario.currentSavedCents !== undefined && scenario.currentSavedCents !== null)
-      ? (scenario.applyInflation ? inflated : total) - scenario.currentSavedCents
+      ? (inflatedAfterLoan ?? inflated) - scenario.currentSavedCents
       : null;
 
     const tripText = lines
@@ -569,7 +564,7 @@ const Money = (() => {
       `              = ${formatTWD(totalNeededBeforeRetire)}\n` +
       `尚欠總資金缺口 = 退休前總需求資金 － 目前已存 = ${formatTWD(totalFundingGap)}\n` +
       `往後總收入需求 = 尚欠總資金缺口 + 退休前總支出預估 = ${formatTWD(totalIncomeNeeded)}\n` +
-      (totalFundingGap <= 0 ? `目前資產已足夠，無需額外月薪` : `往後應有平均月薪(淨) = 往後總收入需求 ÷ (剩餘工作年數 × 12) = ${formatTWD(requiredAvgMonthlySalaryNet)}\n`) +
+      (totalFundingGap <= 0 ? `目前資產已足夠，無需額外月薪\n` : `往後應有平均月薪(淨) = 往後總收入需求 ÷ (剩餘工作年數 × 12) = ${formatTWD(requiredAvgMonthlySalaryNet)}\n`) +
       (scenario.salaryType === 'gross'
         ? `往後應有平均月薪(稅前，含勞健保換算) = ${formatTWD(requiredAvgMonthlySalaryDisplay)}\n`
         : '') +

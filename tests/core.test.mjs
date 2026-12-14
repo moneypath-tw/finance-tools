@@ -3224,3 +3224,20 @@ test('總資產：沿用上次餘額的帳戶要標出來', () => {
   const series = Snap.assetSeries([{ id: 'a', date: '2026-01-01', balances: { x: 100, y: 200 } }, { id: 'b', date: '2026-02-01', balances: { x: 300 } }]);
   assert.deepEqual(plain(series.map(s => [s.id, s.totalCents, s.carried])), [['a', 300, []], ['b', 500, ['y']]]);
 });
+
+test('成本情境：同時有貸款與已存金額時，差額＝貸後金額－已存；達成提示讀情境摘要', () => {
+  const c = structuredClone(api.DEFAULT_CONFIG);
+  const s = { schemaVersion: 2, scenarioId: 'loan-saved', calcType: 'items', applyInflation: false, loanAmountCents: 700000, currentSavedCents: 100000, items: [{ label: '房價', kind: 'cost', amountCents: 1000000 }] };
+  const r = api.Money.calcScenario(s, c);
+  assert.equal(r.gap, 200000);
+  assert.equal(api.Money.toScenarioSummary(s, r).targetCents, 200000);
+  const app = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  assert.match(app, /const targetForHint = result && Money\.toScenarioSummary\(scenario, result\)\.targetCents;/);
+});
+
+test('FIRE 算式：資產已足夠的那行有換行，不與下一行黏在一起', () => {
+  const c = structuredClone(api.DEFAULT_CONFIG);
+  const s = structuredClone(api.SCENARIO_FIRE);
+  s.totalSavedCents = 100000000000; s.linkLedger = false;
+  assert.match(api.Money.calcScenario(s, c).formulaText, /無需額外月薪\n/);
+});

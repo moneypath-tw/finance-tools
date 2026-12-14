@@ -3114,7 +3114,7 @@ const App = (() => {
       })])
     ]));
     root.innerHTML = '';
-    const targetForHint = result && (result.gap !== null ? result.gap : (scenario.applyInflation ? result.inflated : result.total));
+    const targetForHint = result && Money.toScenarioSummary(scenario, result).targetCents;
     const headers = ['項目', '類型', ...(isTrip ? ['計算方式'] : []), ...(isTrip && localCurrency !== 'TWD' ? ['幣別'] : []), isTrip ? '單價' : '金額（元）', ...(isTrip ? ['小計（台幣）'] : []), ''];
     // 原生 append 會把 null 印成文字「null」，先濾掉不顯示的區塊
     put(root, ...[
