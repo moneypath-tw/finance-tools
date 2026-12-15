@@ -359,14 +359,23 @@ const Snapshots = (() => {
     const known = {};
     let prev = null;
     return [...(snapshots || [])].sort((a, b) => a.date.localeCompare(b.date)).map((s) => {
-      Object.entries(s.balances || {}).forEach(([id, v]) => { if (Number.isInteger(v)) known[id] = v; });
+      // 增減只比前後都知道的帳戶：第一次出現的帳戶用期初餘額比，沒填期初就不算，不把整筆餘額當成變多的錢
+      let delta = 0;
+      const added = [];
+      Object.entries(s.balances || {}).forEach(([id, v]) => {
+        if (!Number.isInteger(v)) return;
+        const base = id in known ? known[id] : s.openings?.[id];
+        if (Number.isInteger(base)) delta += v - base;
+        else if (prev) added.push(id);
+        known[id] = v;
+      });
       const totalCents = Object.values(known).reduce((x, y) => x + y, 0);
       // carried: accounts not filled this time, counted at their last known balance
       const carried = Object.keys(known).filter(id => !Number.isInteger(s.balances?.[id]));
-      const point = { id: s.id, date: s.date, totalCents, carried, changeCents: null, changePer30Cents: null, trend: null };
+      const point = { id: s.id, date: s.date, totalCents, carried, added, changeCents: null, changePer30Cents: null, trend: null };
       if (prev) {
         const days = Math.round((dateValue(s.date) - dateValue(prev.date)) / DAY);
-        point.changeCents = totalCents - prev.totalCents;
+        point.changeCents = delta;
         point.changePer30Cents = per30Of(point.changeCents, days);
         if (prev.changePer30Cents !== null && point.changePer30Cents !== null) point.trend = point.changePer30Cents > prev.changePer30Cents ? 'up' : (point.changePer30Cents < prev.changePer30Cents ? 'down' : 'flat');
       }

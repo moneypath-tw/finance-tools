@@ -288,13 +288,16 @@ const Money = (() => {
     const usedKwh = Number(e.currentReading) - Number(e.lastReading);
     const days = last && cur ? daysBetween(last, cur) : 0;
     const measured = days > 0 && usedKwh >= 0 && Number.isFinite(usedKwh);
-    const dailyKwh = measured ? usedKwh / days : (Math.max(0, Number(e.fallbackMonthlyKwh) || 0) * 12) / 365;
+    const fallbackKwh = Math.max(0, Number(e.fallbackMonthlyKwh) || 0);
+    // 抄表間隔太短時放大成整月會失真：有填預估度數就用它，沒填才只能用實測
+    const short = measured && days < Snapshots.MIN_PER30_DAYS;
+    const dailyKwh = measured && !(short && fallbackKwh) ? usedKwh / days : (fallbackKwh * 12) / 365;
     const monthlyKwh = dailyKwh * 365 / 12;
     // 上次抄表日當天若剛好是繳租日，那天已結清，下一次結算是之後的繳租日
     const nextSettleDate = last ? nextPaymentOnOrAfter(lastText, true) : null;
     const projectedKwh = last && nextSettleDate ? dailyKwh * daysBetween(last, parseYmd(nextSettleDate)) : monthlyKwh * cycle;
     const electricity = {
-      enabled: !!e.enabled, measured, usedKwh: measured ? usedKwh : 0, days, dailyKwh, monthlyKwh,
+      enabled: !!e.enabled, measured, short, usedKwh: measured ? usedKwh : 0, days, dailyKwh, monthlyKwh,
       usedSoFarCents: measured ? roundYuan(usedKwh * rate) : 0,
       nextSettleDate, projectedKwh, projectedBillCents: e.enabled ? roundYuan(projectedKwh * rate) : 0,
       monthlyCents: e.enabled ? roundYuan(monthlyKwh * rate) : 0

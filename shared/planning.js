@@ -1006,7 +1006,8 @@ const Planning = (() => {
     const refCents = Math.round(group.annualPerPersonCents * (1 - ref.housingShare) / 12);
     const used = periods.filter(p => p.days > 0);
     const days = used.reduce((s, p) => s + p.days, 0);
-    if (!days) return { ready: false, refCents, refLabel: group.label };
+    // 合計不到 minDays 天：換算成每 30 天只是放大抖動，不給建議（與 Snapshots.per30Of 同一門檻）
+    if (days < minDays) return { ready: false, refCents, refLabel: group.label };
     const rate = (p) => p.livingCents * 30 / p.days;
     const long = used.filter(p => p.days >= minDays).map(rate).sort((a, b) => a - b);
     let lo = -Infinity, hi = Infinity;

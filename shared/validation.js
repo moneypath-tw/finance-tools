@@ -113,6 +113,13 @@ const Validation = (() => {
     if (!s || typeof s !== 'object') return { valid: false, errors: [error(path, 'INVALID_SCENARIO', '情境必須是物件')], warnings: [] };
     if (typeof s.scenarioId !== 'string' || !s.scenarioId) errors.push(error(`${path}.scenarioId`, 'MISSING_ID', '情境缺少 scenarioId'));
     if (s.calcType !== undefined && !['items', 'periods', 'retirement_fund', 'fire'].includes(s.calcType)) errors.push(error(path + '.calcType', 'INVALID_TYPE', 'Unsupported scenario type'));
+    // 貸款與已存金額直接參與差額計算：負數或壞值會讓差額、每月所需靜默算錯
+    for (const key of ['loanAmountCents', 'currentSavedCents']) {
+      const value = s[key];
+      if (value === undefined || value === null) continue;
+      if (tooLarge(value)) errors.push(tooLargeError(`${path}.${key}`));
+      else if (!finite(value) || !integer(value) || value < 0) errors.push(error(`${path}.${key}`, 'INVALID_AMOUNT', `${key === 'loanAmountCents' ? '貸款金額' : '目前已存金額'}必須是 0 以上的金額`));
+    }
     if (Array.isArray(s.items) && s.items.length > LIMITS.maxScenarioItems) errors.push(tooManyError(`${path}.items`, 'TOO_MANY_ITEMS', LIMITS.maxScenarioItems));
     if (Array.isArray(s.items)) s.items.forEach((item, i) => {
       if (tooLarge(item?.amountCents)) errors.push(tooLargeError(`${path}.items[${i}].amountCents`));

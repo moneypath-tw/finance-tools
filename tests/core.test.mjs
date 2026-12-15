@@ -3268,3 +3268,42 @@ test('帳戶餘額：核對值＋核對日之後已入帳的帳目；本期開�
   assert.equal(at('a', false), 89800);
   assert.equal(at('b', false), 50000);
 });
+
+test('試算的貸款與已存金額：負數、非整數分、超過上限都要報錯', () => {
+  const base = { schemaVersion: 2, scenarioId: 'amounts', calcType: 'items', items: [] };
+  const codes = (extra) => api.Validation.validateScenario({ ...base, ...extra }).errors.map(e => e.code).join();
+  assert.equal(codes({ loanAmountCents: 0, currentSavedCents: 0 }), '');
+  for (const key of ['loanAmountCents', 'currentSavedCents']) {
+    assert.equal(codes({ [key]: -1 }), 'INVALID_AMOUNT', key);
+    assert.equal(codes({ [key]: NaN }), 'INVALID_AMOUNT', key);
+    assert.equal(codes({ [key]: api.Validation.LIMITS.maxAbsAmountCents + 1 }), 'AMOUNT_TOO_LARGE', key);
+  }
+});
+
+test('資產增減不把第一次出現帳戶的整筆餘額當成變多', () => {
+  const at = (second) => Snap.assetSeries([{ id: '1', date: '2026-01-01', balances: { a: 100000 } }, { id: '2', date: '2026-02-01', ...second }])[1];
+  const unknown = at({ balances: { a: 90000, b: 500000 } });
+  assert.deepEqual(plain([unknown.totalCents, unknown.changeCents, unknown.added]), [590000, -10000, ['b']]);
+  const opened = at({ balances: { a: 90000, b: 500000 }, openings: { b: 480000 } });
+  assert.deepEqual(plain([opened.changeCents, opened.added]), [10000, []]);
+});
+
+test('生活費建議值：合計不到 14 天不換算', () => {
+  const guide = (days) => api.Planning.livingGuide({ periods: [{ days, livingCents: 300000 }], incomeCents: 5000000 });
+  assert.equal(guide(13).ready, false);
+  assert.equal(guide(14).ready, true);
+});
+
+test('電費：抄表間隔太短且有填預估度數時，整月估算用預估度數', () => {
+  const monthlyKwh = (currentReadingDate, fallbackMonthlyKwh) => api.Money.calcHousing({ contractStart: '2026-01-01', electricity: { enabled: true, rateCentsPerKwh: 500, lastReadingDate: '2026-03-01', currentReadingDate, lastReading: 0, currentReading: 30, fallbackMonthlyKwh } }).electricity.monthlyKwh;
+  assert.equal(Math.round(monthlyKwh('2026-03-03', 120)), 120);
+  assert.equal(Math.round(monthlyKwh('2026-03-03', 0)), Math.round(15 * 365 / 12));
+  assert.equal(Math.round(monthlyKwh('2026-03-31', 120)), Math.round(365 / 12));
+});
+
+test('部分匯入一律經載入驗證（importPart），不直接覆蓋目前資料', () => {
+  const app = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  const handler = app.slice(app.indexOf("$('#import-file')"), app.indexOf('const initEnterToCommit'));
+  for (const part of ['ledger: data', 'scenarios: data.scenarios', 'wageReverseScenario: data', 'config: data']) assert.ok(handler.includes(`importPart({ ${part} })`), part);
+  assert.ok(!/(^|[^.\w])(config|ledger|scenarios|wageReverseScenario) = /m.test(handler));
+});
