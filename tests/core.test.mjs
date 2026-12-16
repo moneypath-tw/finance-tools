@@ -3307,3 +3307,14 @@ test('部分匯入一律經載入驗證（importPart），不直接覆蓋目前�
   for (const part of ['ledger: data', 'scenarios: data.scenarios', 'wageReverseScenario: data', 'config: data']) assert.ok(handler.includes(`importPart({ ${part} })`), part);
   assert.ok(!/(^|[^.\w])(config|ledger|scenarios|wageReverseScenario) = /m.test(handler));
 });
+
+test('帳本表單存檔前套帳本驗證：匯率填負數不會寫進帳本（否則加總當 0、下次載入整份被拒）', () => {
+  const entry = { id: 'x', date: '2026-10-01', type: 'expense', amountCents: -1000, currency: 'EUR', rateToTWD: -35 };
+  assert.equal(api.Money.entryTWDCents(entry), null);
+  assert.deepEqual(Array.from(api.Validation.validateLedger({ entries: [entry] }).errors, e => e.path), ['entries[0].rateToTWD']);
+  const src = fs.readFileSync(path.join(root, 'shared/app.js'), 'utf8');
+  const body = src.slice(src.indexOf('const addEntry = () => {'), src.indexOf('const saveEditedEntry'));
+  const gate = body.indexOf('Validation.validateLedger({ entries: [entry] })');
+  assert.ok(gate > 0, 'addEntry 要先驗證這一筆');
+  for (const write of ['ledger.entries =', 'ledger.entries.push(', 'saveEditedEntry(']) assert.ok(body.indexOf(write) > gate, `${write} 要排在驗證之後`);
+});
