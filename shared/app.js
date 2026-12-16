@@ -3424,6 +3424,8 @@ const App = (() => {
     config.dashboard.scenarioTargetMonths[scenario.scenarioId] = config.quickPlan.goalTargetMonth;
   };
 
+  const refreshScenarios = () => { renderScenarioSelector(); renderEstimator(); renderHealth(); IO.markDirty(); };
+
   const initEstimatorControls = () => {
     renderScenarioSelector();
     $('#compare-toggle').addEventListener('change', (ev) => { compareMode = ev.target.checked; renderEstimator(); });
@@ -3432,7 +3434,7 @@ const App = (() => {
       if (!label) return;
       const scenario = { schemaVersion: 2, scenarioId: `custom-${Date.now()}`, label, custom: true, currency: 'TWD', rateToTWD: 1, calcType: 'items', applyInflation: false, inflationKey: 'TW', currentSavedCents: 0, loanAmountCents: 0, items: [{ label: '新項目', kind: 'cost', amountCents: 0 }] };
       scenarios.push(scenario); offerScenarioForAllocation(scenario); currentScenarioId = scenario.scenarioId; compareMode = false;
-      renderScenarioSelector(); renderEstimator(); renderHealth(); IO.markDirty();
+      refreshScenarios();
     });
     $('#duplicate-scenario').addEventListener('click', () => {
       const source = currentScenario();
@@ -3441,14 +3443,14 @@ const App = (() => {
       copy.scenarioId = `custom-${Date.now()}`; copy.label = `${source.label}・副本`; copy.custom = true;
       delete copy.mortgage; delete copy.repayment;
       scenarios.push(copy); offerScenarioForAllocation(copy); currentScenarioId = copy.scenarioId; compareMode = false;
-      renderScenarioSelector(); renderEstimator(); renderHealth(); IO.markDirty();
+      refreshScenarios();
     });
     $('#rename-scenario').addEventListener('click', () => {
       const scenario = currentScenario();
       if (!scenario) return;
       const label = prompt('情境名稱', scenario.label)?.trim();
       if (!label) return;
-      scenario.label = label; renderScenarioSelector(); renderEstimator(); renderHealth(); IO.markDirty();
+      scenario.label = label; refreshScenarios();
     });
     $('#delete-scenario').addEventListener('click', () => {
       const scenario = currentScenario();
@@ -3460,7 +3462,7 @@ const App = (() => {
       delete config.dashboard.scenarioTargetMonths[scenario.scenarioId];
       if (config.quickPlan.goalScenarioId === scenario.scenarioId) config.quickPlan.goalScenarioId = 'none';
       currentScenarioId = scenarios[0]?.scenarioId; compareMode = false;
-      renderScenarioSelector(); renderEstimator(); renderHealth(); IO.markDirty();
+      refreshScenarios();
     });
   };
 
