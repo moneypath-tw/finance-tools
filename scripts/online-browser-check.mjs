@@ -609,6 +609,27 @@ try {
     !edited.planned && edited.afterCancel === '' && edited.filled === '120|15|舊備註|' && editedSaved.ids === 'ed-exp,ed-tr,ed-plan'
     && editedSaved.exp === '-20000|1500|新備註||false|keep' && editedSaved.tr === '150000|legacy-1|legacy-2' && afterDelete === '新增紀錄', JSON.stringify({ edited, editedSaved, afterDelete }));
 
+  // 4b. a negative rate would be summed as 0 and get the whole workspace rejected on the next load: the form must refuse it
+  dialogs.length = 0;
+  const storedEntries = `JSON.stringify(JSON.parse(localStorage.getItem('finance-tools.workspace.v1')).ledger.entries)`;
+  const beforeBadRate = await evaluate(storedEntries);
+  await evaluate(`(() => { document.querySelector('[data-tab=ledger]').click();
+    const $ = (s) => document.querySelector(s);
+    const set = (s, v) => { $(s).value = v; $(s).dispatchEvent(new Event('change')); };
+    const press = (text) => [...$('#ledger-form').querySelectorAll('button')].find(b => b.textContent === text).click();
+    const fill = () => { set('#f-currency', 'EUR'); set('#f-rate', '-35'); set('#f-amount', '10'); };
+    fill(); press('新增紀錄');
+    [...document.querySelector('tr[data-entry-id="ed-exp"]').querySelectorAll('button')].find(b => b.textContent === '編輯').click();
+    fill(); press('儲存修改');
+    return true; })()`);
+  await sleep(1500);
+  const rateAlerts = dialogs.splice(0);
+  await go(`${base}/index.html`);
+  const afterBadRate = await evaluate(storedEntries);
+  check('ledger form refuses a negative exchange rate on add and on edit; saved entries stay as they were',
+    rateAlerts.length === 2 && rateAlerts.every(m => m.includes('外幣匯率必須大於 0')) && afterBadRate === beforeBadRate, JSON.stringify({ rateAlerts, changed: afterBadRate !== beforeBadRate }));
+  dialogs.length = 0;
+
   // 5. framing: a page that embeds the app gets replaced by the app itself
   await go(`${base}/README.md`);
   await evaluate(`document.body.innerHTML = '<iframe src="index.html" width="400" height="300"></iframe>'; true`);
