@@ -1601,7 +1601,7 @@ const App = (() => {
       el('option', { value: 'JPY', text: 'JPY 日圓' }),
       el('option', { value: 'USD', text: 'USD 美元' })
     ]);
-    const rateInput = el('input', { type: 'number', id: 'f-rate', step: '0.0001', placeholder: '當下匯率（1 單位 = ? 台幣）' });
+    const rateInput = el('input', { type: 'number', id: 'f-rate', step: '0.0001', min: '0', placeholder: '當下匯率（1 單位 = ? 台幣）' });
     const rateField = el('div', { class: 'field', id: 'f-rate-field' }, [el('label', { text: '台幣匯率' }), rateInput]);
     rateField.style.display = 'none';
     currencySel.addEventListener('change', () => {
@@ -1735,7 +1735,6 @@ const App = (() => {
     if (currency !== 'TWD') {
       rateToTWD = Number($('#f-rate').value || 0);
       if (!rateToTWD) { alert('請輸入這筆的當下匯率'); return; }
-      lastRateByCurrency[currency] = rateToTWD;
     }
     const amountYuan = type === 'expense' ? -Math.abs(rawAmount) : Math.abs(rawAmount);
     if (type === 'transfer' && $('#f-account').value === $('#f-to-account').value) { alert('轉出與轉入帳戶不可相同'); return; }
@@ -1763,6 +1762,10 @@ const App = (() => {
       status: type === 'wishlist' ? 'want' : 'realized',
       note: $('#f-note').value
     };
+    // 存進去之前套與載入時相同的帳本規則：不合格的帳目（例如匯率填負數）各處加總會當 0，下次載入整份資料還會被拒收
+    const invalid = Validation.validateLedger({ entries: [entry] }).errors;
+    if (invalid.length) { alert('這筆沒有儲存：\n' + invalid.map(e => e.message).join('\n')); return; }
+    if (currency !== 'TWD') lastRateByCurrency[currency] = rateToTWD;
     // 對應固定項目＝取代同 id 的預測帳目（改成這筆實際入帳），不是另加一筆
     if (linked) {
       ledger.entries = ledger.entries.filter(e => e.id !== linked.id);
