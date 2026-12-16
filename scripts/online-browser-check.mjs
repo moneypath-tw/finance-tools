@@ -37,6 +37,7 @@ let ws, seq = 0; const pending = new Map(); const events = [];
 const dialogs = [];
 const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
 const evaluate = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+const openEstimator = () => evaluate(`document.querySelector('[data-tab=estimator]').click(); true`);
 const go = async (url) => { await send('Page.navigate', { url }); await sleep(2500); };
 const results = [];
 const check =(name, ok, detail = '') => { results.push(ok); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`); };
@@ -138,7 +139,7 @@ try {
   const lastWant = String(Number(lastBefore) + 2);
   await typeInto(lastKey, lastWant, { enter: false });
   await go(`${base}/index.html`);
-  await evaluate(`document.querySelector('[data-tab=estimator]').click(); true`);
+  await openEstimator();
   const lost = [];
   for (const id of scenarioIds) {
     await pickScenario(id); await sleep(80);
@@ -528,7 +529,7 @@ try {
   const tripTyped = await setTrip(tripField('天數'), '5') && await setTrip(tripField('人數'), '2') && await setTrip(`document.querySelector('#trip-rate')`, '0.2')
     && await setTrip(`${lodgingRow}?.querySelector('.trip-currency')`, 'JPY') && await setTrip(`${lodgingRow}?.querySelector('input[type=number]')`, '20000');
   await go(`${base}/index.html`);
-  await evaluate(`document.querySelector('[data-tab=estimator]').click(); true`);
+  await openEstimator();
   await pickScenario('trip_budget'); await sleep(80);
   const tripView = await evaluate(`({ lodging: ${lodgingRow}?.querySelector('.trip-subtotal')?.textContent, text: document.querySelector('#estimator-body').innerText })`);
   // 5 天 4 晚 2 人：機票 20,000＋住宿 ¥20,000×4×0.2＝16,000＋(210＋420＋2,100)×10＝27,300 → 63,300
@@ -541,7 +542,7 @@ try {
   const targetSel = `document.querySelector('#estimator-body .target-time select')`, targetInput = `document.querySelector('#estimator-body .target-time input')`;
   const targetTyped = await setTrip(targetSel, 'years') && await setTrip(targetInput, '3');
   await go(`${base}/index.html`);
-  await evaluate(`document.querySelector('[data-tab=estimator]').click(); true`);
+  await openEstimator();
   await pickScenario('buy_house'); await sleep(80);
   const targetView = await evaluate(`({ mode: ${targetSel}?.value, value: ${targetInput}?.value, note: ${targetSel}?.closest('.field')?.querySelector('small')?.textContent })`);
   const in3 = new Date(); const expectMonth = `${in3.getFullYear() + 3} 年 ${String(in3.getMonth() + 1).padStart(2, '0')} 月`;

@@ -1,6 +1,7 @@
 // validation.js — 所有畫面輸入、匯入資料與計算入口共用的資料驗證。
 const Validation = (() => {
   const error = (path, code, message) => ({ path, code, message });
+  const result = (errors) => ({ valid: errors.length === 0, errors, warnings: [] });
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
   const integer = (v) => Number.isInteger(v);
   const datePattern = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -37,7 +38,7 @@ const Validation = (() => {
     if (p.emergencyTargetMonths !== undefined && (!finite(p.emergencyTargetMonths) || p.emergencyTargetMonths < em.min || p.emergencyTargetMonths > em.max)) errors.push(error('emergencyTargetMonths', 'OUT_OF_RANGE', `緊急預備金目標須介於 ${em.min}–${em.max} 個月`));
     if (p.emergencyReserveCents !== undefined && (!finite(p.emergencyReserveCents) || p.emergencyReserveCents < 0)) errors.push(error('emergencyReserveCents', 'INVALID_MONEY', '指定緊急預備金必須是非負有限金額'));
     if (!finite(p.nominalReturnAnnualRate) || p.nominalReturnAnnualRate <= -1 || p.nominalReturnAnnualRate > 0.50) errors.push(error('nominalReturnAnnualRate', 'OUT_OF_RANGE', '名目年報酬率須大於 −100% 且不高於 50%'));
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
 
   const validateLedger = (data) => {
@@ -64,7 +65,7 @@ const Validation = (() => {
     });
     // 帳戶核對紀錄（帳戶核對模式，可沒有）；規則只寫在 snapshots.js
     if (typeof Snapshots !== 'undefined') Snapshots.validate(data.snapshots).forEach((msg) => errors.push(error('snapshots', 'INVALID_SNAPSHOT', msg)));
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
 
   const normalizeScenario = (scenario) => {
@@ -198,7 +199,7 @@ const Validation = (() => {
       const preRetirementRate = s.preRetirementAnnualReturnRate ?? 0;
       if (!finite(preRetirementRate) || preRetirementRate < 0 || preRetirementRate > 0.50) errors.push(error(`${path}.preRetirementAnnualReturnRate`, 'INVALID_RATE', '退休前年報酬率須介於 0%–50%'));
     }
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
 
   // contentChecks=false 只檢查結構（物件、ID 唯一）；載入工作區時用，
@@ -215,7 +216,7 @@ const Validation = (() => {
       if (s?.scenarioId && ids.has(s.scenarioId)) errors.push(error(`scenarios[${i}].scenarioId`, 'DUPLICATE_ID', `情境 ID 重複：${s.scenarioId}`));
       else if (s?.scenarioId) ids.add(s.scenarioId);
     });
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
 
   const validateWage = (s) => {
@@ -232,7 +233,7 @@ const Validation = (() => {
     if (s.altChain !== undefined && s.altChain !== null && badChain(s.altChain)) errors.push(error('altChain', 'INVALID_CHAIN', '備用換算鏈的每個係數都必須大於 0'));
     if (s.grossMonthlySalaryCents !== undefined && (!finite(s.grossMonthlySalaryCents) || s.grossMonthlySalaryCents <= 0)) errors.push(error('grossMonthlySalaryCents', 'INVALID_MONEY', '月總工資必須大於 0'));
     if (s.monthlyWorkHours !== undefined && (!finite(s.monthlyWorkHours) || s.monthlyWorkHours <= 0)) errors.push(error('monthlyWorkHours', 'INVALID_HOURS', '月工時必須大於 0'));
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
   const validateRecurringFlows = (flows) => {
     const errors = [], ids = new Set();
@@ -285,7 +286,7 @@ const Validation = (() => {
       if (typeof f.accountId !== 'string' || !f.accountId) errors.push(error(`${p}.accountId`, 'MISSING_ACCOUNT', '固定項目必須指定帳戶'));
       if (f.type === 'saving' && (typeof f.fromAccountId !== 'string' || !f.fromAccountId || f.fromAccountId === f.accountId)) errors.push(error(p, 'INVALID_SAVING_TRANSFER', '固定儲蓄必須指定兩個不同帳戶'));
     });
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
 
   const validateWorkspace = (data, { scenarioContentChecks = true } = {}) => {
@@ -326,7 +327,7 @@ const Validation = (() => {
     const scenarioIds = new Set(data.scenarios.map(s => s?.scenarioId).filter(Boolean));
     Object.keys(dashboard.scenarioSelections || {}).forEach((id) => { if (!scenarioIds.has(id)) errors.push(error('config.dashboard.scenarioSelections.' + id, 'MISSING_SCENARIO', '首頁選取的情境不存在')); });
     Object.keys(dashboard.scenarioTargetMonths || {}).forEach((id) => { if (!scenarioIds.has(id) || !isValidMonth(dashboard.scenarioTargetMonths[id])) errors.push(error('config.dashboard.scenarioTargetMonths.' + id, 'INVALID_TARGET_MONTH', '首頁情境目標月份無效或情境不存在')); });
-    return { valid: errors.length === 0, errors, warnings: [] };
+    return result(errors);
   };
 
   // 載入前修復「可安全自動修正」的欄位，避免單一欄位讓整份工作區被拒絕：
