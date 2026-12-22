@@ -64,3 +64,16 @@ test('FIRE 求解的退休年齡為整數', () => {
   const age = Money.calcScenario(sc, cfg).solvedRetireAge;
   assert.ok(Number.isInteger(age), 'solvedRetireAge=' + age);
 });
+
+// FIRE 統一口徑：缺口、反推年齡、所需成長率用同一套現金流，三者不可互相矛盾
+test('FIRE 缺口與反推年齡一致：解出年齡時缺口≤0，早一歲缺口>0，所需成長率代回去缺口≈0', () => {
+  const cfg = { inflationRates: {}, insuranceRates: { laborInsuranceRate: 0.12, laborInsurancePersonalShare: 0.2, healthInsuranceRate: 0.0517, healthInsurancePersonalShare: 0.3 } };
+  const base = { scenarioId: 't', calcType: 'fire', startAge: 30, retireAge: 50, deathAge: 90, currentMonthlySalaryCents: 8000000, salaryType: 'net', insuredSalaryCents: 4000000, assumedSalaryGrowthRate: 0.03, preRetirementAnnualReturnRate: 0.05, currentMonthlyExpenseCents: 3000000, retirementMonthlyExpenseCents: 3000000, postRetirementAnnualReturnRate: 0.04, retirementInflationAnnualRate: 0.02, totalSavedCents: 50000000, otherGoalsCents: 0, emergencyFundCents: 0, emergencyFundMonths: 6, retirementFundingModel: 'perpetuity', retireAgeSolveMode: 'given_growth_rate' };
+  const solved = Money.calcScenario(base, cfg).solvedRetireAge;
+  const at = (retireAge, extra) => Money.calcScenario({ ...base, retireAge, ...extra }, cfg);
+  assert.ok(at(solved).totalFundingGap <= 0);
+  assert.ok(at(solved - 1).totalFundingGap > 0);
+  const short = at(solved - 1);
+  const back = at(solved - 1, { assumedSalaryGrowthRate: short.impliedCAGR });
+  assert.ok(Math.abs(back.totalFundingGap) < 100000, 'gap at implied CAGR=' + back.totalFundingGap);
+});
