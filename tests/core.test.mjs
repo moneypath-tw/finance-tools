@@ -1829,10 +1829,35 @@ test('核對：兩帳戶餘額一減一增剛好相同＝推算出沒記的轉�
   const [q] = Snap.periods(snaps, [], [food], new Set(['main']));
   assert.equal(q.total.livingCents, 50000);
   assert.ok(Snap.explainIssue(p.total.issues.find(i => i.code === 'inferredTransfer'), String, id => id).text.includes('可能轉了'));
-  // 金額對不上就不配對，維持原本的漏記提示
+  // 只有「餐飲花費」與「轉帳」不記帳：轉入 190,000 一定是轉帳，轉出多出的 10,000 是沒記的花費或手續費
   const [r] = Snap.periods([snaps[0], { ...snaps[1], balances: { main: 750000, sav: 190000 } }], [], [food]);
-  assert.equal(r.total.inferredTransfers.length, 0);
-  assert.ok(r.total.issues.some(i => i.code === 'missingSpend'));
+  assert.equal(JSON.stringify(r.total.inferredTransfers), JSON.stringify([{ fromAccountId: 'main', toAccountId: 'sav', cents: 190000 }]));
+  assert.ok(r.total.issues.some(i => i.code === 'missingSpend' && i.cents === -10000));
+  assert.equal(r.total.shortCents, -10000, '真正差異＝少掉的 10,000');
+  assert.equal(r.total.spentCents, 60000, '總支出＝記帳 50,000＋沒記的 10,000，與帳戶總餘額變化一致');
+  // 轉入比轉出還多不到一成（匯差）：轉帳照轉出記，多的列為轉帳差額
+  const [r1] = Snap.periods([snaps[0], { ...snaps[1], balances: { main: 750000, sav: 205000 } }], [], [food]);
+  assert.equal(r1.total.inferredTransfers[0].cents, 200000);
+  assert.ok(r1.total.issues.some(i => i.code === 'transferDiff' && i.cents === -5000));
+  assert.ok(Snap.explainIssue(r1.total.issues.find(i => i.code === 'transferDiff'), String, id => id).text.includes('多'));
+  // 轉出比轉入多一成以上：轉入照樣是轉帳，多出的轉出維持漏記提示
+  const [r2] = Snap.periods([snaps[0], { ...snaps[1], balances: { main: 750000, sav: 150000 } }], [], [food]);
+  assert.equal(r2.total.inferredTransfers[0].cents, 150000);
+  assert.ok(r2.total.issues.some(i => i.code === 'missingSpend'));
+});
+
+test('核對：一筆轉帳由兩個帳戶分攤、餐飲花費均分到不同帳戶', () => {
+  const snaps = [{ id: 'a', date: '2026-01-01', balances: { x: 500000, y: 500000, z: 0, w: 100000 } }];
+  // 轉入 z 600,000＝x 轉 350,000＋y 轉 250,000（兩邊各多花 20,000 餐飲）
+  const [p] = Snap.periods([snaps[0], { id: 'b', date: '2026-02-01', balances: { x: 130000, y: 230000, z: 600000, w: 100000 } }], [], []);
+  const t = p.total.inferredTransfers;
+  assert.equal(t.reduce((s, x) => s + x.cents, 0), 600000);
+  assert.ok(t.every(x => x.toAccountId === 'z' && !x.diffCents));
+  assert.equal(p.total.shortCents, -40000);
+  // 沒有轉入：餐飲花費分在兩個帳戶，各自提示少記，不當成轉帳
+  const [q] = Snap.periods([snaps[0], { id: 'b', date: '2026-02-01', balances: { x: 480000, y: 480000, z: 0, w: 100000 } }], [], []);
+  assert.equal(q.total.inferredTransfers.length, 0);
+  assert.equal(q.total.issues.filter(i => i.code === 'missingSpend').length, 2);
 });
 
 test('核對：推算轉帳預設寫進帳本、過往一併補、重算不重複、改了就更新、刪除後不再補', () => {
@@ -1866,8 +1891,8 @@ test('核對：推算轉帳預設寫進帳本、過往一併補、重算不重�
   assert.ok(!old.total.issues.some(i => i.code === 'missingSpend' || i.code === 'missingIncome'));
   assert.equal(old.total.issues.filter(i => i.code === 'inferredTransfer' && i.recorded).length, 2);
   assert.equal(old.total.inferredTransfers.length, 0);
-  // 核對改掉（不再一減一增）→ 推算帳目自動移除，不留垃圾
-  const edited = snaps.map(s => s.id === 's2' ? { ...s, balances: { main: 700000, sav: 200000, inv: 90000 } } : s);
+  // 核對改掉（不再有轉入）→ 推算帳目自動移除，不留垃圾
+  const edited = snaps.map(s => s.id === 's2' ? { ...s, balances: { main: 1000000, sav: 0, inv: 0 } } : s.id === 's3' ? { ...s, balances: { main: 950000, sav: 0, inv: 0 } } : s);
   const r3 = Snap.syncInferred({ snapshots: edited, flows: [], entries: r2.entries });
   assert.equal(r3.entries.filter(x => x.inferredFromSnapshot).length, 0);
   // 使用者刪掉其中一筆＝不同意，之後不再補回
@@ -3198,7 +3223,7 @@ test('對帳差額：一邊少記、一邊多出分開列，不互相抵銷', ()
   assert.equal(Snap.gapText({ shortCents: 0, overCents: 0 }, String), '');
   const manual = { id: 'm', date: '2026-01-10', type: 'expense', account: 'z', amountCents: -40000, currency: 'TWD', rateToTWD: 1, status: 'posted' };
   const [q] = Snap.periods([snaps[0], { ...snaps[1], balances: { x: 950000, y: 0, z: 0 } }], [], [manual]);
-  assert.deepEqual([q.total.shortCents, q.total.overCents], [-50000, 40000]);
+  assert.deepEqual([q.total.shortCents, q.total.overCents], [-10000, 0], '多出的 40,000 是轉入，由 x 轉出補上，剩 10,000 才是少記');
 });
 
 test('固定儲蓄：確認時改過的轉帳金額要採用，不用排程金額', () => {
