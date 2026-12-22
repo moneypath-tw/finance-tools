@@ -276,7 +276,6 @@ const BILL_TO_JAN = 5 * 152 * 500; // 每天 5 度，2026-09-01 → 2027-01-31 �
 test('租屋：半年繳房租、按人數費用與電表推估合成每月平均', () => {
   const r = api.Money.calcHousing(sampleHousing());
   assert.equal(r.feesCents, 90000);
-  assert.equal(r.perPaymentCents, PER_PAYMENT);
   assert.equal(r.electricity.days, 30);
   assert.equal(r.electricity.usedKwh, 150);
   assert.equal(r.electricity.usedSoFarCents, 75000);
@@ -1991,7 +1990,6 @@ test('押金是會退回的暫付款：另列一項，絕不併入租金、每�
   for (const date of ['2026-01-15', '2026-07-15']) assert.deepEqual(JSON.parse(JSON.stringify(r.paymentOn(date))), JSON.parse(JSON.stringify(r0.paymentOn(date))));
   assert.equal(r.paymentOn('2026-01-15').cents, 6000000);
   assert.equal(r.monthlyCents, r0.monthlyCents);
-  assert.equal(r.perPaymentCents, r0.perPaymentCents);
   assert.equal(api.Money.housingDueInMonth(h, '2026-01').totalCents, api.Money.housingDueInMonth(without, '2026-01').totalCents);
   assert.deepEqual(JSON.parse(JSON.stringify(api.Money.housingPaymentSchedule(h, '2025-12-01', 4))), JSON.parse(JSON.stringify(api.Money.housingPaymentSchedule(without, '2025-12-01', 4))));
   const flows = (housing) => [{ id: 'r', name: '租屋', type: 'expense', kind: 'rent', amountCents: 0, dayOfMonth: 15, active: true, accountId: 'a', housing }];

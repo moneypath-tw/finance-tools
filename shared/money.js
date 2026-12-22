@@ -8,7 +8,8 @@ const Money = (() => {
   const toCents = (yuan) => Math.round(Number(yuan) * 100);
   const toYuan = (cents) => cents / 100;
   // 推算出的台幣金額一律四捨五入到整數元（勞健保費、時薪、電費等），避免出現角、分
-  const roundYuan = (cents) => Math.round(Math.round(cents) / 100) * 100;
+  // half away from zero, so -50 and +50 cents round to the same size (Math.round sends -0.5 up)
+  const roundYuan = (cents) => Math.sign(cents) * Math.round(Math.abs(Math.round(cents)) / 100) * 100 || 0;
 
   // 幣別感知格式化：TWD 顯示「元」、EUR 顯示「€」...未知幣別直接顯示代碼，避免裸數字看不出單位
   const formatMoney = (cents, currency = 'TWD') => {
@@ -306,7 +307,6 @@ const Money = (() => {
     const subsidyCents = housingSubsidyInMonth(h, asOfYm);
     // 每月平均看實際負擔：房租＋費用＋電費－本月有效的補助
     const monthlyCents = Math.max(0, grossMonthlyCents - subsidyCents);
-    const perPaymentCents = (rentCents + feesCents) * cycle;
     // 某次繳租日的總額：房租＋費用 × 週期，加上這段期間的電費（下次結算用實測推估，之後用每月平均）
     // 這次繳租涵蓋幾個月：繳租日在租約到期日之前就一定要繳，但最後一期不足一個週期時只收到期為止的月數
     // （例如半年繳、離到期只剩 4 個月，最後一次繳 4 個月；四捨五入到整月，至少 1 個月）
@@ -329,7 +329,7 @@ const Money = (() => {
     // 押金是退租會退回的暫付款，不是租金也不是支出：另列一項，絕不併入 paymentOn／monthlyCents／perPaymentCents／固定項目與帳本預測，
     // 否則會把可退回的錢當成花掉的租金，墊高每期應付與每月負擔
     const deposit = depositCents > 0 ? { cents: depositCents, paidOn: start ? h.contractStart : null, refundOn: h.contractEnd || null } : null;
-    return { cycle, payDay, lastPaid, deposit, occupants, rentCents, fees, feesCents, electricity, grossMonthlyCents, subsidyCents, monthlyCents, perPaymentCents, paymentDateAt: base ? paymentDateAt : null, baseIndex, nextPaymentOnOrAfter, paymentOn };
+    return { cycle, payDay, lastPaid, deposit, occupants, rentCents, fees, feesCents, electricity, grossMonthlyCents, subsidyCents, monthlyCents, paymentDateAt: base ? paymentDateAt : null, baseIndex, nextPaymentOnOrAfter, paymentOn };
   };
   // 某月實際要付的錢（現金流）：只有繳租月要付，房租、費用、電費同一天繳
   const housingDueInMonth = (housing, ym) => {
@@ -407,7 +407,8 @@ const Money = (() => {
           const date = dateInMonth(index, clampDay(item.housing.subsidy.dayOfMonth));
           if (date >= fromYmd && date <= toYmd) events.push({ id: `recurring-${item.id}-subsidy-${ymText}`, flowId: item.id, item, type: 'income', subsidy: true, accountId: item.accountId, date, ym: ymText, cents: subsidyCents });
         }
-        const date = dateInMonth(index, clampDay(item.dayOfMonth));
+        // 租屋用實際繳款日（首次繳款可能被往後挪到入住日），不用 dayOfMonth
+        const date = (item.housingCalc && housingDueInMonth(item.housing, ymText).date) || dateInMonth(index, clampDay(item.dayOfMonth));
         if (date < fromYmd || date > toYmd) continue;
         const cents = flowDueCents(item, ymText);
         if (!(cents > 0)) continue;
@@ -1017,7 +1018,7 @@ const Money = (() => {
   // 薪資年成長率超過這個值就提醒（台灣長期約 2～4%；2026-11 實存檔曾因舊預設 20% 把「往後應有月薪」拉到 13 萬）
   const SALARY_GROWTH_WARN_RATE = 0.08;
   return {
-    SALARY_GROWTH_WARN_RATE, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, ledgerTotals, sumLedger, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
+    SALARY_GROWTH_WARN_RATE, roundYuan, toCents, toYuan, formatMoney, formatTWD, toTWDCents, entryTWDCents, entryDeltas, ym, ymd, ledgerTotals, sumLedger, splitRecentMonths, calcExpenseAverages, sumItems, tripQuantity, switchTripDestination, inflationRateOf, inflationFactor,
     backfillStartYm, getScenarioType, toScenarioSummary, grossToNet, netToGross, calcPayroll, INCOME_PAY_BASES, deriveIncome, calcRecurringMonthly, wageSettingsFromIncome, RENT_CYCLES, flowPayCycle, flowPerPaymentCents, flowMonthlyFromPaymentCents, flowFeeCents, flowDueInMonth, flowDueCents, flowEvents, calcHousing, housingDueInMonth, housingSubsidyInMonth, housingPaymentSchedule, calcWageReverse, calcAchievabilityHint, calcScenario, calcStudentLoanRepayment, studentLoanLeaveRuns, calcStudentLoanPlan, calcBilledStudentLoan, unbilledPeriods, leaveGap, migrateLeaveMarks, calcMortgageRepayment, buildTrendChartSVG
   };
 })();
