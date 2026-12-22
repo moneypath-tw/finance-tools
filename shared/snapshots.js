@@ -113,6 +113,11 @@ const Snapshots = (() => {
       if (!pick) continue;
       pick.forEach(n => take(n.id, p.id, n.c)); pos = pos.filter(x => x !== p); neg = neg.filter(x => !pick.includes(x));
     }
+    // 只剩一減一增、金額差不到一成：手續費、匯差或順手多的小額收支，轉帳照小的那邊記，差額單獨列為「真正差異」（總額不變）
+    if (neg.length === 1 && pos.length === 1) {
+      const lo = Math.min(neg[0].c, pos[0].c), hi = Math.max(neg[0].c, pos[0].c);
+      if (lo * 10 >= hi * 9) out.push({ fromAccountId: neg[0].id, toAccountId: pos[0].id, cents: lo, diffCents: neg[0].c - pos[0].c });
+    }
     return out;
   };
 
@@ -215,6 +220,8 @@ const Snapshots = (() => {
         total.unrecordedCents = total.shortCents + total.overCents;
         total.inferredTransfers = inferred;
         for (const t of inferred) issues.push({ code: 'inferredTransfer', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.cents });
+        // 轉出與轉入金額不一致：正＝轉出比收到多（手續費或另有支出），負＝收到比轉出多
+        for (const t of inferred) if (t.diffCents) issues.push({ code: 'transferDiff', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.diffCents });
         issues.push(...recorded);
         for (const x of accounts) {
           if (x.inScope && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
@@ -386,12 +393,12 @@ const Snapshots = (() => {
 
   // 「為什麼對不上」的白話說明與下一步（periods 的 total.issues 逐項轉成一行；畫面與測試共用，不在別處另寫）
   //   fmt＝金額格式化、nameOf＝帳戶名稱；回傳 { text, fix }，沒有對應說明的 code 回 null
-  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', newAccount: '新帳戶', skippedAccount: '沒填', bridged: '銜接', incomeNotCounted: '沒算到', savingOneSide: '缺帳戶', noRate: '缺匯率', unassignedFixed: '沒指定帳戶', unassignedIncome: '沒指定帳戶', fixedNotCounted: '沒算到', outOfScope: '不計入', fixedOutOfScope: '不計入' };
+  const ISSUE_LABEL = { missingSpend: '少了', missingIncome: '多了', inferredTransfer: '互轉', transferDiff: '轉帳差額', newAccount: '新帳戶', skippedAccount: '沒填', bridged: '銜接', incomeNotCounted: '沒算到', savingOneSide: '缺帳戶', noRate: '缺匯率', unassignedFixed: '沒指定帳戶', unassignedIncome: '沒指定帳戶', fixedNotCounted: '沒算到', outOfScope: '不計入', fixedOutOfScope: '不計入' };
   // 表格用的欄位（狀況／帳戶／金額）與說明文字同一來源，不在畫面另寫
   const explainIssue = (i, fmt, nameOf) => {
     const r = explainRaw(i, fmt, nameOf);
     if (!r) return null;
-    const pair = i.code === 'inferredTransfer';
+    const pair = i.code === 'inferredTransfer' || i.code === 'transferDiff';
     return { ...r, label: ISSUE_LABEL[i.code], who: pair ? `${nameOf(i.fromAccountId)} → ${nameOf(i.toAccountId)}` : (i.accountId === undefined ? '—' : nameOf(i.accountId)),
       amt: i.code === 'noRate' ? `${i.count} 筆` : fmt(Math.abs(i.cents || 0)) };
   };
@@ -404,6 +411,9 @@ const Snapshots = (() => {
       case 'inferredTransfer': return i.recorded
         ? { mark: '⇄', text: `${nameOf(i.fromAccountId)} 轉了 ${abs} 到 ${nameOf(i.toAccountId)}（已自動記入帳本）`, fix: '不是轉帳就改餘額，或刪掉帳本裡的「推算轉帳」' }
         : { mark: '⇄', text: `${nameOf(i.fromAccountId)} 可能轉了 ${abs} 到 ${nameOf(i.toAccountId)}`, fix: '再儲存一次核對就會自動補記' };
+      case 'transferDiff': return i.cents > 0
+        ? { mark: '▼', text: `${nameOf(i.fromAccountId)} 轉出比 ${nameOf(i.toAccountId)} 收到的多 ${abs}`, fix: '可能是手續費或匯差；若是別的花費請補記，轉帳本身已照較小金額記入' }
+        : { mark: '▲', text: `${nameOf(i.toAccountId)} 收到的比 ${nameOf(i.fromAccountId)} 轉出的多 ${abs}`, fix: '可能是利息、退款或另有收入；請補記，轉帳本身已照較小金額記入' };
       case 'newAccount': return { mark: '？', text: `${n} 沒填期初，本期不計入（目前 ${fmt(i.cents)}）`, fix: '到「核對」補填期初餘額' };
       case 'skippedAccount': return { mark: '？', text: `${n} 這次沒填餘額（上次 ${fmt(i.cents)}）`, fix: '下次有填時併入計算；也可現在補填' };
       case 'bridged': return { mark: '↦', text: `${n} 從 ${i.since} 的 ${fmt(i.cents)} 銜接`, fix: '本期含中間沒填那段的收支' };

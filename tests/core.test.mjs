@@ -1829,10 +1829,18 @@ test('核對：兩帳戶餘額一減一增剛好相同＝推算出沒記的轉�
   const [q] = Snap.periods(snaps, [], [food], new Set(['main']));
   assert.equal(q.total.livingCents, 50000);
   assert.ok(Snap.explainIssue(p.total.issues.find(i => i.code === 'inferredTransfer'), String, id => id).text.includes('可能轉了'));
-  // 金額對不上就不配對，維持原本的漏記提示
+  // 差不到一成（手續費、匯差）：轉帳照小的記，差額單獨列為轉帳差額，總額仍對得上
   const [r] = Snap.periods([snaps[0], { ...snaps[1], balances: { main: 750000, sav: 190000 } }], [], [food]);
-  assert.equal(r.total.inferredTransfers.length, 0);
-  assert.ok(r.total.issues.some(i => i.code === 'missingSpend'));
+  assert.equal(JSON.stringify(r.total.inferredTransfers), JSON.stringify([{ fromAccountId: 'main', toAccountId: 'sav', cents: 190000, diffCents: 10000 }]));
+  assert.ok(r.total.issues.some(i => i.code === 'transferDiff' && i.cents === 10000));
+  assert.ok(!r.total.issues.some(i => i.code === 'missingSpend' || i.code === 'missingIncome'));
+  assert.equal(r.total.shortCents, -10000, '真正差異＝少掉的 10,000');
+  assert.equal(r.total.spentCents, 60000, '總支出＝記帳 50,000＋差額 10,000，與帳戶總餘額變化一致');
+  assert.ok(Snap.explainIssue(r.total.issues.find(i => i.code === 'transferDiff'), String, id => id).text.includes('多'));
+  // 差到一成以上就不當同一筆轉帳，維持漏記提示
+  const [r2] = Snap.periods([snaps[0], { ...snaps[1], balances: { main: 750000, sav: 150000 } }], [], [food]);
+  assert.equal(r2.total.inferredTransfers.length, 0);
+  assert.ok(r2.total.issues.some(i => i.code === 'missingSpend'));
 });
 
 test('核對：推算轉帳預設寫進帳本、過往一併補、重算不重複、改了就更新、刪除後不再補', () => {
