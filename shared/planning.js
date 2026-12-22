@@ -65,10 +65,14 @@ const Planning = (() => {
     if (!items.length) return { matched, duplicates };
     const last = Money.ymd(new Date(+to.slice(0, 4), +to.slice(5, 7) - 1, +to.slice(8, 10) - 1));
     const byId = new Map(entries.map(e => [e.id, e]));
-    const manual = entries.filter(e => (e.type === 'expense' || e.type === 'income') && e.status !== 'projected' && !e.recurringFlowId && !e.floating && e.date >= from && e.date < to).sort((a, b) => a.date.localeCompare(b.date));
+    const manual = entries.filter(e => (e.type === 'expense' || e.type === 'income' || e.type === 'transfer') && e.status !== 'projected' && !e.recurringFlowId && !e.floating && e.date >= from && e.date < to).sort((a, b) => a.date.localeCompare(b.date));
     for (const ev of Money.flowEvents(items, from, last)) {
-      if (ev.type !== 'expense' && ev.type !== 'income') continue;
-      const hit = manual.find(e => !matched.has(e.id) && e.type === ev.type && (!e.account || e.account === ev.accountId) && Math.abs(Money.entryTWDCents(e) ?? 0) === ev.cents);
+      // 固定儲蓄＝每月預測轉帳：手記的轉帳轉出、轉入帳戶與排程相同、同金額，就是同一筆
+      const isSaving = ev.type === 'saving';
+      if (ev.type !== 'expense' && ev.type !== 'income' && !isSaving) continue;
+      const hit = manual.find(e => !matched.has(e.id) && (isSaving
+        ? e.type === 'transfer' && e.fromAccount === ev.fromAccountId && e.toAccount === ev.accountId
+        : e.type === ev.type && (!e.account || e.account === ev.accountId)) && Math.abs(Money.entryTWDCents(e) ?? 0) === ev.cents);
       if (!hit) continue;
       matched.add(hit.id);
       if (byId.get(ev.id)?.status === 'realized') duplicates.push({ entryId: hit.id, flowId: ev.flowId, date: hit.date, cents: ev.cents });
@@ -79,10 +83,11 @@ const Planning = (() => {
   //   id 與排程帳目相同（recurring-<flowId>-<YYYY-MM>），所以排程、核對、本期應扣都只算這一筆，不重複扣
   //   收入例外：同一項目一期可能有多個來源，記過仍可再選；另給 id（期別仍在尾碼），recorded＝已記筆數
   const linkableFlowEvents = ({ entries, items, from, to, type }) => {
-    if (type !== 'expense' && type !== 'income') return [];
+    if (type !== 'expense' && type !== 'income' && type !== 'transfer') return [];
     const realized = new Set((entries || []).filter(e => e.recurringFlowId && e.status === 'realized').map(e => e.id));
-    const events = Money.flowEvents(items, from, to).filter(ev => ev.type === type);
-    if (type === 'expense') return events.filter(ev => !realized.has(ev.id));
+    // 轉帳對應固定儲蓄（item.type 是 saving）；同一期只會有一筆，記過就不再列
+    const events = Money.flowEvents(items, from, to).filter(ev => ev.type === (type === 'transfer' ? 'saving' : type));
+    if (type === 'expense' || type === 'transfer') return events.filter(ev => !realized.has(ev.id));
     const taken = new Set((entries || []).map(e => e.id));
     return events.map((ev) => {
       if (!realized.has(ev.id)) return ev;
