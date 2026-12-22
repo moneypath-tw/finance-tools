@@ -1634,13 +1634,13 @@ const App = (() => {
       flowSel.innerHTML = '';
       flowSel.append(el('option', { value: '', text: '不對應（一般帳目）' }));
       for (const ev of linkableFlowEvents(t)) flowSel.append(el('option', { value: ev.id, text: flowOptionText(ev) }));
-      flowField.style.display = t === 'expense' || t === 'income' ? '' : 'none';
+      flowField.style.display = t === 'expense' || t === 'income' || t === 'transfer' ? '' : 'none';
     };
     flowSel.addEventListener('change', () => {
       const ev = linkableFlowEvents(typeSel.value).find(x => x.id === flowSel.value);
       if (!ev) return;
       dateInput.value = ev.date;
-      if (ev.accountId) accSel.value = ev.accountId;
+      if (ev.type === 'saving') { accSel.value = ev.fromAccountId; toAccSel.value = ev.accountId; } else if (ev.accountId) accSel.value = ev.accountId;
       currencySel.value = 'TWD';
       rateField.style.display = 'none';
       const fee = ev.type === 'expense' ? Money.flowFeeCents(ev.item) : 0;
@@ -1769,7 +1769,7 @@ const App = (() => {
     // 對應固定項目＝取代同 id 的預測帳目（改成這筆實際入帳），不是另加一筆
     if (linked) {
       ledger.entries = ledger.entries.filter(e => e.id !== linked.id);
-      entry.category = type === 'income' ? null : '固定支出';
+      entry.category = type === 'expense' ? '固定支出' : null;
       entry.essential = type === 'expense' ? linked.item.essential !== false : null;
     }
     if (editing) {

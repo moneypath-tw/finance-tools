@@ -92,3 +92,19 @@ test('租屋首次繳款挪到入住日時，現金流事件日期同步（不�
   const dates = Money.flowEvents(s.items, '2026-01-01', '2026-03-31').map((e) => e.date);
   assert.equal(dates.join(), '2026-01-15,2026-02-05,2026-03-05');
 });
+
+test('固定儲蓄＝每月預測轉帳：轉帳可對應排程、手記同額轉帳視為同一筆（已確認入帳者列為重複）', () => {
+  const s = Money.calcRecurringMonthly([{ id: 'sv', name: '定存', type: 'saving', dayOfMonth: 10, active: true, amountCents: 500000, fromAccountId: 'main', accountId: 'save' }]);
+  const range = { from: '2026-10-01', to: '2026-10-31' };
+  const opts = Planning.linkableFlowEvents({ entries: [], items: s.items, type: 'transfer', ...range });
+  assert.equal(opts.length, 1);
+  assert.equal(opts[0].id, 'recurring-sv-2026-10');
+  assert.equal(Planning.linkableFlowEvents({ entries: [], items: s.items, type: 'expense', ...range }).length, 0);
+  const manual = { id: 'm1', type: 'transfer', date: '2026-10-10', fromAccount: 'main', toAccount: 'save', account: 'main', amountCents: 500000, currency: 'TWD', rateToTWD: 1, status: 'realized' };
+  const real = { ...manual, id: 'recurring-sv-2026-10', recurringFlowId: 'sv' };
+  assert.equal(Planning.fixedEntryMatch({ entries: [manual], items: s.items, from: '2026-10-01', to: '2026-11-01' }).matched.has('m1'), true);
+  assert.equal(Planning.fixedEntryMatch({ entries: [manual, real], items: s.items, from: '2026-10-01', to: '2026-11-01' }).duplicates.length, 1);
+  assert.equal(Planning.linkableFlowEvents({ entries: [real], items: s.items, type: 'transfer', ...range }).length, 0);
+  // 轉出轉入帳戶對調（不同一筆）就不配對
+  assert.equal(Planning.fixedEntryMatch({ entries: [{ ...manual, fromAccount: 'save', toAccount: 'main' }], items: s.items, from: '2026-10-01', to: '2026-11-01' }).matched.size, 0);
+});
