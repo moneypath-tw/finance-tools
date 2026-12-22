@@ -463,7 +463,7 @@ const Money = (() => {
       ? total - scenario.loanAmountCents
       : null;
     const inflatedAfterLoan = (afterLoan !== null && scenario.applyInflation)
-      ? applyInflation(afterLoan, multiplier)
+      ? applyInflation(total, multiplier) - scenario.loanAmountCents // the loan is a fixed nominal amount: inflate the cost, not the loan
       : afterLoan;
     const gap = (scenario.currentSavedCents !== undefined && scenario.currentSavedCents !== null)
       ? (inflatedAfterLoan ?? inflated) - scenario.currentSavedCents
@@ -601,7 +601,7 @@ const Money = (() => {
       const retireAge = Math.ceil(age);
       const retirementTarget = retirementTargetFor(scenario, Math.max(0, scenario.deathAge - retireAge));
       const fullTarget = retirementTarget + fireGoalsBeyondRetirement(scenario);
-      if (accumulated >= fullTarget) return Math.ceil(age * 10) / 10;
+      if (accumulated >= fullTarget) return retireAge; // whole age: the target above was sized for exactly this retire age
     }
     return null; // 70 歲前都達不到
   };

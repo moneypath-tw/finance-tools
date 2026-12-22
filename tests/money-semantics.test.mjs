@@ -49,3 +49,18 @@ test('生活費扣除項：特別花費、固定項目、預測、其他帳戶�
   ];
   assert.equal(Planning.livingSpendCents(entries, new Set(['live']), '2026-11-01', '2026-12-01'), 15000);
 });
+
+// 一次性目標：貸款是固定名目金額，只有總花費隨通膨膨脹（總 100,000、貸 60,000、年通膨 10%、24 個月 → 差額 61,000）
+test('通膨下貸款不跟著膨脹：缺口＝總額×通膨倍數－貸款', () => {
+  const cfg = { inflationRates: { x: 0.1 } };
+  const sc = { calcType: 'items', items: [{ kind: 'expense', amountCents: 10000000 }], applyInflation: true, inflationKey: 'x', loanAmountCents: 6000000, currentSavedCents: 0 };
+  assert.equal(Money.calcScenario(sc, cfg, { horizonMonths: 24 }).gap, 6100000);
+});
+
+// FIRE 求解：目標是依「整數退休年齡」算的，所以解出的年齡必須是整數（不可回 44.5 這種少算半年的值）
+test('FIRE 求解的退休年齡為整數', () => {
+  const cfg = { inflationRates: {}, insuranceRates: { laborInsuranceRate: 0.12, laborInsurancePersonalShare: 0.2, healthInsuranceRate: 0.0517, healthInsurancePersonalShare: 0.3 } };
+  const sc = { scenarioId: 't', calcType: 'fire', startAge: 30, retireAge: 50, deathAge: 90, currentMonthlySalaryCents: 8000000, salaryType: 'net', insuredSalaryCents: 4000000, assumedSalaryGrowthRate: 0.03, preRetirementAnnualReturnRate: 0.05, currentMonthlyExpenseCents: 3000000, retirementMonthlyExpenseCents: 3000000, postRetirementAnnualReturnRate: 0.04, retirementInflationAnnualRate: 0.02, totalSavedCents: 50000000, otherGoalsCents: 0, emergencyFundCents: 0, emergencyFundMonths: 6, retirementFundingModel: 'perpetuity', retireAgeSolveMode: 'given_growth_rate' };
+  const age = Money.calcScenario(sc, cfg).solvedRetireAge;
+  assert.ok(Number.isInteger(age), 'solvedRetireAge=' + age);
+});
