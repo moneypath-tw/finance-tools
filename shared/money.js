@@ -463,7 +463,7 @@ const Money = (() => {
       ? total - scenario.loanAmountCents
       : null;
     const inflatedAfterLoan = (afterLoan !== null && scenario.applyInflation)
-      ? applyInflation(afterLoan, multiplier)
+      ? applyInflation(total, multiplier) - scenario.loanAmountCents // the loan is a fixed nominal amount: inflate the cost, not the loan
       : afterLoan;
     const gap = (scenario.currentSavedCents !== undefined && scenario.currentSavedCents !== null)
       ? (inflatedAfterLoan ?? inflated) - scenario.currentSavedCents
@@ -532,10 +532,18 @@ const Money = (() => {
     const retirementAssetTarget = retirementTargetFor(scenario, retirementYears);
     const emergencyFundTotal = fireEmergencyFund(scenario);
     const totalNeededBeforeRetire = retirementAssetTarget + fireGoalsBeyondRetirement(scenario);
-    const totalFundingGap = totalNeededBeforeRetire - scenario.totalSavedCents;
+    // 缺口、所需月薪、所需成長率與反推退休年齡共用同一套假設（投資報酬、薪資成長、固定月支出），
+    // 否則同一組輸入會一邊說缺口數千萬、另一邊說 44 歲就能退
+    const monthsToRetire = Math.max(1, Math.round(workingYearsLeft * 12));
+    const monthlyReturn = fireMonthlyReturn(scenario);
+    const projectedAssets = fireAssetPath(scenario, config, scenario.assumedSalaryGrowthRate, monthsToRetire)[monthsToRetire - 1];
+    const totalFundingGap = totalNeededBeforeRetire - projectedAssets;
     const totalExpenseBeforeRetire = scenario.currentMonthlyExpenseCents * 12 * workingYearsLeft;
-    const totalIncomeNeeded = totalFundingGap + totalExpenseBeforeRetire;
-    const requiredAvgMonthlySalaryNet = Math.max(0, Math.round(totalIncomeNeeded / (workingYearsLeft * 12)));
+    // 固定（不調薪）每月淨薪：S·q^n + s·annuity ＝ 目標，s 為每月可存
+    const growthFactor = Math.pow(1 + monthlyReturn, monthsToRetire);
+    const annuity = monthlyReturn === 0 ? monthsToRetire : (growthFactor - 1) / monthlyReturn;
+    const requiredMonthlySaving = (totalNeededBeforeRetire - scenario.totalSavedCents * growthFactor) / annuity;
+    const requiredAvgMonthlySalaryNet = Math.max(0, Math.round(requiredMonthlySaving + scenario.currentMonthlyExpenseCents));
     // salaryType 一律在「淨額」這個共同基準上比較（因為支出是用淨收入支付的），
     // 只有要顯示「應有月薪」給人看、要對照薪資單時，才換算回使用者選擇的 salaryType
     const requiredAvgMonthlySalaryDisplay = scenario.salaryType === 'gross'
@@ -546,9 +554,19 @@ const Money = (() => {
       : scenario.currentMonthlySalaryCents;
     // 防呆：投保薪資高於實際月薪時，換算出的淨薪可能是負數，此時「年成長率」在數學上無意義
     // （負數開非整數次方在實數範圍內無解），改回傳 null，畫面上顯示「無法計算」而不是 NaN%
-    const impliedCAGR = totalFundingGap > 0 && currentSalaryNet > 0
-      ? Math.pow(requiredAvgMonthlySalaryNet / currentSalaryNet, 1 / workingYearsLeft) - 1
-      : null;
+    // 所需成長率：同一套現金流下，剛好在退休年齡達標的年薪成長率（二分搜尋；薪資越高資產越多，單調）
+    let impliedCAGR = null;
+    if (totalFundingGap > 0 && currentSalaryNet > 0) {
+      const assetsAt = (g) => fireAssetPath(scenario, config, g, monthsToRetire)[monthsToRetire - 1];
+      let lo = -0.5, hi = 2;
+      if (assetsAt(hi) >= totalNeededBeforeRetire) {
+        for (let i = 0; i < 40; i++) {
+          const mid = (lo + hi) / 2;
+          if (assetsAt(mid) >= totalNeededBeforeRetire) hi = mid; else lo = mid;
+        }
+        impliedCAGR = hi;
+      }
+    }
     const nextYearTargetSalary = Math.round(scenario.currentMonthlySalaryCents * (1 + scenario.assumedSalaryGrowthRate));
 
     let solvedRetireAge = null;
@@ -565,15 +583,18 @@ const Money = (() => {
       `            = ${formatTWD(retirementAssetTarget)}\n` +
       `退休前總需求資金 = 退休資產目標 + 其他目標 + 緊急預備金\n` +
       `              = ${formatTWD(totalNeededBeforeRetire)}\n` +
-      `尚欠總資金缺口 = 退休前總需求資金 － 目前已存 = ${formatTWD(totalFundingGap)}\n` +
-      `往後總收入需求 = 尚欠總資金缺口 + 退休前總支出預估 = ${formatTWD(totalIncomeNeeded)}\n` +
-      (totalFundingGap <= 0 ? `目前資產已足夠，無需額外月薪\n` : `往後應有平均月薪(淨) = 往後總收入需求 ÷ (剩餘工作年數 × 12) = ${formatTWD(requiredAvgMonthlySalaryNet)}\n`) +
+      `退休時預估資產（含投資報酬與薪資成長） = ${formatTWD(projectedAssets)}\n` +
+      `尚欠總資金缺口 = 退休前總需求資金 － 退休時預估資產 = ${formatTWD(totalFundingGap)}\n` +
+      (totalFundingGap <= 0 ? `照目前假設，退休時資產已足夠\n` : `若月薪固定不調，往後應有平均月薪(淨) = 每月需存 + 每月支出 = ${formatTWD(requiredAvgMonthlySalaryNet)}\n`) +
       (scenario.salaryType === 'gross'
         ? `往後應有平均月薪(稅前，含勞健保換算) = ${formatTWD(requiredAvgMonthlySalaryDisplay)}\n`
         : '') +
       (impliedCAGR !== null
         ? `理論所需年成長率 ≈ ${(impliedCAGR * 100).toFixed(2)}%（供對照，實際採用你設定的 ${(scenario.assumedSalaryGrowthRate * 100).toFixed(0)}%）\n`
-        : `理論所需年成長率：無法計算（目前月薪換算成稅後淨薪後為負數，代表你填的「投保薪資」比實際月薪高很多，請檢查這兩個欄位是否合理）\n`);
+        : totalFundingGap <= 0 ? ''
+        : currentSalaryNet <= 0
+          ? `理論所需年成長率：無法計算（目前月薪換算成稅後淨薪後為負數，代表你填的「投保薪資」比實際月薪高很多，請檢查這兩個欄位是否合理）\n`
+          : `理論所需年成長率：無法計算（即使薪資每年成長 200% 也達不到目標，請調整退休年齡或支出）\n`);
 
     return {
       workingYearsLeft, retirementYears, retirementAssetTarget, emergencyFundTotal,
@@ -585,23 +606,35 @@ const Money = (() => {
 
   // 反推「幾歲能退休」：以月度現金流累積，薪資先轉為淨薪、扣除生活費後投入，
   // 並要求資產同時覆蓋退休資產、其他目標與緊急預備金，避免和主試算口徑不一致。
-  const solveFireRetireAge = (scenario, config) => {
+  const fireMonthlyReturn = (scenario) => Math.pow(1 + (scenario.preRetirementAnnualReturnRate || 0), 1 / 12) - 1;
+  // 逐月累積資產（第 i 項＝第 i+1 個月底）：缺口、所需成長率與反推年齡的唯一現金流來源
+  const fireAssetPath = (scenario, config, salaryGrowthRate, months) => {
     let accumulated = scenario.totalSavedCents;
     let grossOrNetSalary = scenario.currentMonthlySalaryCents;
-    const monthlySalaryGrowth = Math.pow(1 + scenario.assumedSalaryGrowthRate, 1 / 12) - 1;
-    const monthlyInvestmentReturn = Math.pow(1 + (scenario.preRetirementAnnualReturnRate || 0), 1 / 12) - 1;
-    for (let month = 1; month <= (scenario.deathAge - scenario.startAge) * 12; month++) {
+    const monthlySalaryGrowth = Math.pow(1 + salaryGrowthRate, 1 / 12) - 1;
+    const monthlyInvestmentReturn = fireMonthlyReturn(scenario);
+    const path = [];
+    for (let month = 1; month <= months; month++) {
       grossOrNetSalary *= (1 + monthlySalaryGrowth);
       const salaryNet = scenario.salaryType === 'gross'
         ? grossToNet(Math.round(grossOrNetSalary), scenario.insuredSalaryCents, config.insuranceRates).net
         : Math.round(grossOrNetSalary);
       const surplus = salaryNet - scenario.currentMonthlyExpenseCents;
       accumulated = Math.round(accumulated * (1 + monthlyInvestmentReturn)) + surplus;
+      path.push(accumulated);
+    }
+    return path;
+  };
+  const solveFireRetireAge = (scenario, config) => {
+    const months = Math.floor((scenario.deathAge - scenario.startAge) * 12);
+    const path = fireAssetPath(scenario, config, scenario.assumedSalaryGrowthRate, months);
+    for (let month = 1; month <= months; month++) {
+      const accumulated = path[month - 1];
       const age = scenario.startAge + month / 12;
       const retireAge = Math.ceil(age);
       const retirementTarget = retirementTargetFor(scenario, Math.max(0, scenario.deathAge - retireAge));
       const fullTarget = retirementTarget + fireGoalsBeyondRetirement(scenario);
-      if (accumulated >= fullTarget) return Math.ceil(age * 10) / 10;
+      if (accumulated >= fullTarget) return retireAge; // whole age: the target above was sized for exactly this retire age
     }
     return null; // 70 歲前都達不到
   };

@@ -3239,7 +3239,7 @@ test('FIRE 算式：資產已足夠的那行有換行，不與下一行黏在一
   const c = structuredClone(api.DEFAULT_CONFIG);
   const s = structuredClone(api.SCENARIO_FIRE);
   s.totalSavedCents = 100000000000; s.linkLedger = false;
-  assert.match(api.Money.calcScenario(s, c).formulaText, /無需額外月薪\n/);
+  assert.match(api.Money.calcScenario(s, c).formulaText, /退休時資產已足夠\n/);
 });
 
 test('畫面層不做金額加總與帳戶餘額推算：只呼叫 Planning／Money', () => {
