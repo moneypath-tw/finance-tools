@@ -77,3 +77,18 @@ test('FIRE 缺口與反推年齡一致：解出年齡時缺口≤0，早一歲�
   const back = at(solved - 1, { assumedSalaryGrowthRate: short.impliedCAGR });
   assert.ok(Math.abs(back.totalFundingGap) < 100000, 'gap at implied CAGR=' + back.totalFundingGap);
 });
+
+test('roundYuan 正負對稱：±50 分都進位到 ±100 分，且不產生 -0', () => {
+  const { roundYuan } = Money;
+  assert.equal(roundYuan(50), 100);
+  assert.equal(roundYuan(-50), -100);
+  assert.equal(roundYuan(-49), 0);
+  assert.ok(Object.is(roundYuan(-49), 0));
+});
+
+test('租屋首次繳款挪到入住日時，現金流事件日期同步（不早於入住日）', () => {
+  const h = { rentCents: 2000000, payCycleMonths: 1, contractStart: '2026-01-15', contractEnd: '', occupants: 1, fees: [], payDay: 5 };
+  const s = Money.calcRecurringMonthly([{ id: 'r', name: '租屋', type: 'expense', kind: 'rent', dayOfMonth: 15, active: true, accountId: 'a', housing: h }]);
+  const dates = Money.flowEvents(s.items, '2026-01-01', '2026-03-31').map((e) => e.date);
+  assert.equal(dates.join(), '2026-01-15,2026-02-05,2026-03-05');
+});
