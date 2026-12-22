@@ -113,8 +113,36 @@ const Snapshots = (() => {
       if (!pick) continue;
       pick.forEach(n => take(n.id, p.id, n.c)); pos = pos.filter(x => x !== p); neg = neg.filter(x => !pick.includes(x));
     }
-    // 只剩一減一增、金額差不到一成：手續費、匯差或順手多的小額收支，轉帳照小的那邊記，差額單獨列為「真正差異」（總額不變）
-    if (neg.length === 1 && pos.length === 1) {
+    // 沒記到的只有「真實餐飲花費」與「轉帳」（其餘收支都會記）：多出的錢一定是轉入，錢從哪來由少掉的帳戶補，
+    //   多出的部分（含餐飲均分到不同帳戶）仍是沒記的支出，留給呼叫端報漏記。
+    //   每筆轉入由「剩餘額度加總剛好夠、又最接近」的轉出帳戶組成（最多 10 個帳戶窮舉，超過就由大到小湊），大的先扣
+    const cap = new Map(neg.map(n => [n, n.c]));
+    for (const p of [...pos].sort((a, b) => b.c - a.c)) {
+      const open = neg.filter(n => cap.get(n) > 0);
+      let best = null;
+      if (open.length <= 10) {
+        for (let mask = 1; mask < (1 << open.length); mask++) {
+          const pick = open.filter((_, i) => mask & (1 << i));
+          const total = pick.reduce((s, x) => s + cap.get(x), 0);
+          if (total >= p.c && (!best || total < best.total || (total === best.total && pick.length < best.pick.length))) best = { pick, total };
+        }
+      } else {
+        const pick = []; let total = 0;
+        for (const n of [...open].sort((a, b) => cap.get(b) - cap.get(a))) { if (total >= p.c) break; pick.push(n); total += cap.get(n); }
+        if (total >= p.c) best = { pick, total };
+      }
+      if (!best) continue;
+      let left = p.c;
+      for (const n of [...best.pick].sort((a, b) => cap.get(b) - cap.get(a))) {
+        const use = Math.min(left, cap.get(n));
+        if (use <= 0) break;
+        take(n.id, p.id, use); cap.set(n, cap.get(n) - use); left -= use;
+      }
+      pos = pos.filter(x => x !== p);
+    }
+    neg = neg.filter(n => cap.get(n) > 0).map(n => ({ id: n.id, c: cap.get(n) }));
+    // 只剩一減一增、轉入比轉出多不到一成：利息、退款等小額收入，轉帳照小的那邊記，差額單獨列為「真正差異」（總額不變）
+    if (neg.length === 1 && pos.length === 1 && pos[0].c > neg[0].c) {
       const lo = Math.min(neg[0].c, pos[0].c), hi = Math.max(neg[0].c, pos[0].c);
       if (lo * 10 >= hi * 9) out.push({ fromAccountId: neg[0].id, toAccountId: pos[0].id, cents: lo, diffCents: neg[0].c - pos[0].c });
     }
@@ -204,8 +232,10 @@ const Snapshots = (() => {
         //   配到的不再報漏記，視同轉帳（另一端不在計入範圍時就是資金移動，不是花費）。寫進帳本由 syncInferred 做
         const inferred = pairResiduals(accounts.filter(x => x.unrecordedCents).map(x => ({ id: x.id, cents: x.unrecordedCents })));
         const pairedIds = new Set();
+        const diffIds = new Set(); // 轉入比轉出多的近似配對：差額由 transferDiff 說明，不再重複報漏記
         for (const t of inferred) {
           pairedIds.add(t.fromAccountId); pairedIds.add(t.toAccountId);
+          if (t.diffCents) { diffIds.add(t.fromAccountId); diffIds.add(t.toAccountId); }
           extraTransfer.set(t.fromAccountId, (extraTransfer.get(t.fromAccountId) || 0) - t.cents);
           extraTransfer.set(t.toAccountId, (extraTransfer.get(t.toAccountId) || 0) + t.cents);
         }
@@ -224,7 +254,8 @@ const Snapshots = (() => {
         for (const t of inferred) if (t.diffCents) issues.push({ code: 'transferDiff', fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, cents: t.diffCents });
         issues.push(...recorded);
         for (const x of accounts) {
-          if (x.inScope && x.unrecordedCents && !pairedIds.has(x.id)) issues.push({ code: x.unrecordedCents < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: x.unrecordedCents });
+          const left = x.unrecordedCents === null ? 0 : snapNoise(x.unrecordedCents - (extraTransfer.get(x.id) || 0)); // 轉帳配走後還剩的才是漏記（例如多轉出的餐飲花費）
+          if (x.inScope && left && !diffIds.has(x.id)) issues.push({ code: left < 0 ? 'missingSpend' : 'missingIncome', accountId: x.id, cents: left });
           if (!x.inScope && x.fixedOutCents) issues.push({ code: 'fixedOutOfScope', accountId: x.id, cents: -x.fixedOutCents });
           if (x.bridged) issues.push({ code: 'bridged', accountId: x.id, since: x.since, cents: x.startCents });
         }
